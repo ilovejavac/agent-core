@@ -9,6 +9,7 @@ import {applyTurnConfig} from "./config.ts";
 import {toEvents} from "./events.ts"
 import {restoreHistory} from "./history.ts"
 import {applyMcpConfig} from "./mcp.ts"
+import {loadConfiguredSkills} from "./skills.ts"
 
 export async function CreateOhMyPiAgent(
     id: string, options: AgentOptions, history: readonly AgentEvent[] = [],
@@ -18,7 +19,8 @@ export async function CreateOhMyPiAgent(
     const {session} = await createAgentSession({
         cwd: options.cwd,
         sessionManager,
-        enableMCP: false
+        enableMCP: false,
+        skills: await loadConfiguredSkills(options.cwd, options.setting.skillsPath),
     })
     try {
         await applyTurnConfig(session, options.setting)

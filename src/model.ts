@@ -56,6 +56,7 @@ export type TurnProtocol =
 
 export type TurnConfig = {
     mcpJsonPath?: string
+    skillsPath?: string
     revision: number
     protocol: TurnProtocol
     baseurl?: string

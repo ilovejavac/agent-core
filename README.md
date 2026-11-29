@@ -22,6 +22,10 @@ When `createManager` opens or reopens a session, it loads that session's events 
 
 Set `Submission.options.setting.mcpJsonPath` to load a JSON file with an `mcpServers` object when the agent session starts. Absolute paths are used directly; relative paths such as `config/mcp.json` are resolved against `Submission.options.cwd`. If the path is omitted or empty, no MCP config is loaded. Only use a trusted config file: it can start local processes.
 
+## Session Skills
+
+Set `Submission.options.setting.skillsPath` to a trusted directory, for example `config/skills`. When a session starts, OMP loads skills from its immediate subdirectories (`config/skills/review/SKILL.md`, `config/skills/test/SKILL.md`, etc.). Each `SKILL.md` needs a frontmatter `description`. Relative paths resolve against `Submission.options.cwd`; absolute paths also work. An omitted or empty `skillsPath` loads no skills. The adapter does not add globally or automatically discovered project skills. This session setting is independent of `UserInput.skills`.
+
 ## Active Sessions
 
 `await manager.getActiveSessions()` returns the active `{sessionId, ownerId}` records from `AgentLife`, including other Pods when the adapter uses shared liveness records. The in-memory adapter supports this query. Custom adapters can implement `AgentLife.getActiveSessions()` using the same liveness rules as `alive`. The manager returns an empty list if the adapter omits this method.
