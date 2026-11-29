@@ -55,6 +55,7 @@ export type TurnProtocol =
     | 'azure-openai-responses'
 
 export type TurnConfig = {
+    mcpJsonPath?: string
     revision: number
     protocol: TurnProtocol
     baseurl?: string
