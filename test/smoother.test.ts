@@ -59,6 +59,7 @@ test("tool results bypass queued delta chunks and completion follows the final c
     await smoother.end()
     const fragments = written.filter(event => event.type === "message.delta")
     assert.deepEqual(fragments.map(event => event.payload.delta), ["你好🙂世界"])
+    assert.match(fragments[0]!.id, /^[0-9a-z]+$/)
     assert.deepEqual(written[1], toolResult)
     assert.deepEqual(written.map(event => event.seq), [1, 2, 3, 4])
     assert.notEqual(fragments[0]?.id, delta.id)

@@ -23,6 +23,29 @@ test("Pi message completions expose usage for assistant messages", () => {
     assert.deepEqual(assistant.payload.usage, message.usage)
 })
 
+test("Pi events use worker IDs for events and their generated correlations", () => {
+    const {convert} = toEvents("session")
+    const [run] = convert({type: "agent_start"})
+    const [turn] = convert({type: "turn_start"})
+    const message = {role: "user", content: "Hello", timestamp: 1} as const
+    const [started] = convert({type: "message_start", message})
+    const [ended] = convert({type: "message_end", message})
+    const [compaction] = convert({type: "manual_compaction_start", mode: "summary"})
+
+    assert.ok(run?.type === "run.started")
+    assert.ok(turn?.type === "turn.started")
+    assert.ok(started?.type === "message.started")
+    assert.ok(ended?.type === "message.ended")
+    assert.ok(compaction?.type === "context.compaction.started")
+    const ids = [run.id, turn.id, started.id, ended.id, compaction.id,
+        run.runId, turn.payload.turnId, started.payload.messageId, compaction.payload.compactionId]
+    for (const id of ids) assert.match(id, /^[0-9a-z]+$/)
+    assert.equal(new Set(ids).size, ids.length)
+    assert.equal(ended.runId, run.runId)
+    assert.equal(ended.turnId, turn.payload.turnId)
+    assert.equal(ended.payload.messageId, started.payload.messageId)
+})
+
 test("Pi pause and resume keep the same run ID, and disposal closes an open run once", () => {
     const {convert, dispose} = toEvents("session")
     const [started] = convert({type: "agent_start"})

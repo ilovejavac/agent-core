@@ -1,6 +1,7 @@
 
 import type {AgentSessionEvent} from "@oh-my-pi/pi-coding-agent/session/agent-session-events"
 import type {AgentEvent, AgentEventData, JsonValue, MessagePart, Outcome} from "../../event.ts"
+import {idWorker} from "../../id-worker.ts"
 
 type Message = Extract<AgentSessionEvent, {type: "message_end"}>["message"]
 type AssistantMessage = Extract<Message, {role: "assistant"}>
@@ -58,7 +59,7 @@ export function toEvents(sessionId: string) {
 
     function emit(data: AgentEventData, turnId?: string): AgentEvent {
         return {
-            ...data, id: crypto.randomUUID(), sessionId, seq: ++seq, timestamp: Date.now(),
+            ...data, id: idWorker.newId(), sessionId, seq: ++seq, timestamp: Date.now(),
             ...(turnId ? {turnId} : {}),
         }
     }
@@ -85,7 +86,7 @@ export function toEvents(sessionId: string) {
         switch (event.type) {
             case "agent_start": {
                 if (!run) {
-                    run = {id: crypto.randomUUID(), paused: false, messages: new Map(), toolCalls: new Map()}
+                    run = {id: idWorker.newId(), paused: false, messages: new Map(), toolCalls: new Map()}
                     return [emit({type: "run.started", runId: run.id, payload: null})]
                 }
                 if (!run.paused) return []
@@ -97,7 +98,7 @@ export function toEvents(sessionId: string) {
             case "manual_compaction_start": {
                 const trigger = event.type === "auto_compaction_start" ? "automatic" : "manual"
                 const strategy = event.type === "auto_compaction_start" ? event.action : event.mode
-                const compactionId = crypto.randomUUID()
+                const compactionId = idWorker.newId()
                 compactions.set(trigger, {id: compactionId, runId: run?.id, strategy})
                 return [emit({
                     type: "context.compaction.started", ...(run ? {runId: run.id} : {}),
@@ -118,7 +119,7 @@ export function toEvents(sessionId: string) {
                 return [emit({
                     type: "context.compaction.ended", ...(runId ? {runId} : {}),
                     payload: {
-                        compactionId: compaction?.id ?? crypto.randomUUID(), trigger, status,
+                        compactionId: compaction?.id ?? idWorker.newId(), trigger, status,
                         ...(strategy !== undefined ? {strategy} : {}),
                         ...(event.type === "auto_compaction_end" ? {willRetry: event.willRetry} : {}),
                         ...(event.result ? {tokensBefore: event.result.tokensBefore} : {}),
@@ -145,7 +146,7 @@ export function toEvents(sessionId: string) {
                 }})]
             }
             case "turn_start": {
-                const turnId = run.turnId = crypto.randomUUID()
+                const turnId = run.turnId = idWorker.newId()
                 run.lastAssistant = undefined
                 return [emit({type: "turn.started", runId, payload: {turnId}}, turnId)]
             }
@@ -162,7 +163,7 @@ export function toEvents(sessionId: string) {
                 const message = event.message
                 if (message.role !== "user" && message.role !== "assistant" && message.role !== "developer") return []
                 const role = message.role === "developer" ? "system" : message.role
-                const messageId = run.messages.get(message.role) ?? crypto.randomUUID()
+                const messageId = run.messages.get(message.role) ?? idWorker.newId()
                 if (event.type === "message_start") {
                     run.messages.set(message.role, messageId)
                     return [emit({type: "message.started", runId, payload: {messageId, role}}, run.turnId)]
@@ -188,7 +189,7 @@ export function toEvents(sessionId: string) {
             case "message_update": {
                 const update = event.assistantMessageEvent
                 if (update.type !== "text_delta" && update.type !== "thinking_delta" && update.type !== "toolcall_end") return []
-                const messageId = run.messages.get("assistant") ?? crypto.randomUUID()
+                const messageId = run.messages.get("assistant") ?? idWorker.newId()
                 run.messages.set("assistant", messageId)
                 if (update.type === "toolcall_end") return toolCallReady(run, update.toolCall, messageId)
                 let kind: "text" | "thinking_summary" = "text"

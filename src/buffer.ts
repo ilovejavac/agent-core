@@ -1,4 +1,5 @@
 import type {AgentEvent, AgentEventDelivery} from "./event.ts"
+import {idWorker} from "./id-worker.ts"
 
 const maxTimerMs = 2_147_483_647
 
@@ -39,7 +40,7 @@ export function createAgentEventSmoother(
         const keepTail = !seal && lastCodeUnit >= 0xD800 && lastCodeUnit <= 0xDBFF
         const delta = keepTail ? text.slice(0, -1) : text
         active = keepTail ? {source, text: text.slice(-1)} : undefined
-        if (delta) send({...source, id: crypto.randomUUID(), payload: {...source.payload, delta}})
+        if (delta) send({...source, id: idWorker.newId(), payload: {...source.payload, delta}})
     }
 
     return {

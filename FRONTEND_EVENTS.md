@@ -33,7 +33,7 @@ function subscribe(url: string, onEvent: (event: AgentEventDelivery) => void) {
 | 字段 | 类型 | 用法 |
 | --- | --- | --- |
 | `type` | 字符串 | 据此分发事件并读取对应的 `payload`。 |
-| `id` | 字符串 | 事件 ID，可用于去重。每个实时文本分片有独立 ID。 |
+| `id` | 字符串 | 事件 ID，可用于去重。新生成的 ID 使用小写 36 进制编码，前端按不透明字符串处理。每个实时文本分片有独立 ID。 |
 | `sessionId` | 字符串 | 会话 ID，用于路由到对应的聊天面板。一个会话可包含多次运行。 |
 | `runId` | 字符串，可缺省 | 一次 Agent 运行的 ID。通常一次用户提交开启一次运行，运行可包含多个 turn。空闲时的上下文压缩可以没有 `runId`。 |
 | `turnId` | 字符串，可缺省 | 一次模型轮次的 ID。能关联到轮次的消息和工具事件携带它。`turn.started` 和 `turn.ended` 的 `payload.turnId` 是同一个值。 |
