@@ -4,7 +4,7 @@ import {createAssistantMessageEventStream, type AssistantMessage, type UserMessa
 import {createAgentSession} from "@oh-my-pi/pi-coding-agent/sdk"
 import {SessionManager} from "@oh-my-pi/pi-coding-agent/session/session-manager"
 import {applyTurnConfig} from "../src/agent/oh-my-pi/config.ts"
-import {restoreHistory} from "../src/agent/oh-my-pi/history.ts"
+import {captureCompaction, restoreHistory} from "../src/agent/oh-my-pi/history.ts"
 import type {AgentEvent, AgentEventData} from "../src/event.ts"
 
 test("a fresh Pi session resumes from stored messages and paired tool results", async () => {
@@ -85,4 +85,76 @@ test("a fresh Pi session resumes from stored messages and paired tool results", 
     } finally {
         await session.dispose()
     }
+})
+
+test("restores the latest compaction and subsequent messages from a JSON round trip", () => {
+    const source = SessionManager.inMemory()
+    const appendUser = (content: string) => source.appendMessage({role: "user", content, timestamp: 1})
+    appendUser("Discarded prefix")
+    const firstTail = appendUser("Discarded by later compaction")
+    source.appendCompaction("Older summary", undefined, firstTail, 200)
+    const older = captureCompaction(source)
+    assert.ok(older)
+
+    const retainedId = appendUser("Retained request")
+    const assistant: AssistantMessage = {
+        role: "assistant", content: [{type: "toolCall", id: "call", name: "read", arguments: {path: "notes.md"}}],
+        api: "openai-responses", provider: "openai", model: "gpt-5", stopReason: "toolUse", timestamp: 2,
+        usage: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+            cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0}},
+    }
+    source.appendMessage(assistant)
+    source.appendCompaction("Latest summary", "Latest", retainedId, 300, {method: "soft"})
+    const latest = captureCompaction(source)
+    assert.ok(latest)
+    assert.deepEqual(latest.map(entry => entry.type), ["message", "message", "compaction"])
+    assert.equal(latest[0]?.parentId, null)
+    assert.doesNotMatch(JSON.stringify(latest), /Discarded|Older summary/)
+
+    const toolResult = {content: [{type: "text" as const, text: "Read result"}]}
+    const history: AgentEvent[] = []
+    const append = (data: AgentEventData, seq: number) => {
+        history.push({...data, id: String(history.length + 1), sessionId: "session", timestamp: 3, seq})
+    }
+    append({type: "message.ended", runId: "old-run", payload: {messageId: "old", role: "user", content: [
+        {partIndex: 0, kind: "text", text: "Discarded prefix"},
+    ]}}, 1)
+    append({type: "context.compaction.result", payload: {
+        compactionId: "old", trigger: "manual", entries: JSON.parse(JSON.stringify(older)),
+    }}, 9)
+    append({type: "context.compaction.result", payload: {
+        compactionId: "latest", trigger: "automatic", entries: JSON.parse(JSON.stringify(latest)),
+    }}, 1)
+    append({type: "tool.execution.ended", runId: "run", payload: {toolCallId: "call", status: "succeeded", result: toolResult}}, 2)
+    append({type: "message.ended", runId: "run", payload: {messageId: "post", role: "user", content: [
+        {partIndex: 0, kind: "text", text: "Post-compaction question"},
+    ]}}, 3)
+    append({type: "context.compaction.ended", payload: {compactionId: "failed", trigger: "manual", status: "failed"}}, 4)
+
+    const restored = SessionManager.inMemory()
+    restoreHistory(restored, JSON.parse(JSON.stringify(history)))
+    assert.equal(restored.getBranch().length, 5)
+    const messages = restored.buildSessionContext().messages
+    assert.deepEqual(messages.map(message => message.role), ["compactionSummary", "user", "assistant", "toolResult", "user"])
+    const [summary, retained, call, result, post] = messages
+    assert.ok(summary?.role === "compactionSummary")
+    assert.equal(summary.summary, "Latest summary")
+    assert.equal(summary.shortSummary, "Latest")
+    assert.equal(summary.tokensBefore, 300)
+    assert.equal(summary.method, "soft")
+    assert.ok(retained?.role === "user")
+    assert.equal(retained.content, "Retained request")
+    assert.deepEqual(call, assistant)
+    assert.ok(result?.role === "toolResult")
+    assert.equal(result.toolCallId, "call")
+    assert.deepEqual(result.content, toolResult.content)
+    assert.ok(post?.role === "user")
+    assert.deepEqual(post.content, [{type: "text", text: "Post-compaction question"}])
+
+    const legacy = SessionManager.inMemory()
+    const legacyHistory = history.map(event => event.type === "context.compaction.result" && event.payload.entries
+        ? {...event, type: "context.compaction.ended", payload: {...event.payload, status: "succeeded"}}
+        : event)
+    restoreHistory(legacy, JSON.parse(JSON.stringify(legacyHistory)))
+    assert.deepEqual(legacy.buildSessionContext().messages, messages)
 })

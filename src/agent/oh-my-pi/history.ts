@@ -1,11 +1,15 @@
 import type {AssistantMessage, ImageContent, TextContent, ToolResultMessage} from "@oh-my-pi/pi-ai"
+import {getContextNotes} from "@oh-my-pi/pi-coding-agent/session/context-notes"
+import {createCustomMessage, isUserAuthoredMessage} from "@oh-my-pi/pi-coding-agent/session/messages"
+import {getLatestCompactionEntry, getOpenAiRemoteCompactionPayload} from "@oh-my-pi/pi-coding-agent/session/session-context"
+import type {SessionEntry} from "@oh-my-pi/pi-coding-agent/session/session-entries"
 import type {SessionManager} from "@oh-my-pi/pi-coding-agent/session/session-manager"
 import type {AgentEvent, JsonValue, Outcome} from "../../event.ts"
 
 type ToolResultEvent = Extract<AgentEvent, {type: "tool.execution.ended"}>
 type ToolReady = Extract<AgentEvent, {type: "tool.call.ready"}>["payload"]
 
-function isObject(value: JsonValue | undefined): value is Record<string, JsonValue> {
+function isObject(value: unknown): value is Record<string, JsonValue> {
     return value != null && typeof value === "object" && !Array.isArray(value)
 }
 
@@ -41,11 +45,91 @@ function restoreToolResult(
     }
 }
 
+function isRolloverRequest(entry: SessionEntry): boolean {
+    if (entry.type === "message") return isUserAuthoredMessage(entry.message)
+    if (entry.type !== "custom_message") return false
+    if (entry.customType === "irc:incoming" && isObject(entry.details) && entry.details.fromParent === true) return true
+    const {customType, content, display, details, timestamp, attribution, excludeFromContext} = entry
+    return isUserAuthoredMessage(createCustomMessage(customType, content, display, details, timestamp, attribution, excludeFromContext))
+}
+
+export function captureCompaction(sessionManager: SessionManager, rewriteOnly = false): SessionEntry[] | undefined {
+    const branch = sessionManager.getBranch()
+    const resetIndex = branch.findLastIndex(entry => entry.type === "reset_boundary")
+    const compaction = getLatestCompactionEntry(resetIndex === -1 ? branch : branch.slice(resetIndex + 1))
+    if (!compaction && !rewriteOnly) return undefined
+
+    let start = resetIndex + 1
+    let replayThrough = -1
+    let request: SessionEntry | undefined
+    if (compaction) {
+        const compactionIndex = branch.indexOf(compaction)
+        const remote = getOpenAiRemoteCompactionPayload(compaction)
+        const firstKept = branch.findIndex((entry, index) => index > resetIndex && entry.id === compaction.firstKeptEntryId)
+        if (remote || compaction.firstKeptEntryId === "") {
+            replayThrough = branch.findIndex((entry, index) => index > resetIndex && entry.id === compaction.providerReplayThroughEntryId)
+        }
+        start = !remote && firstKept >= 0 ? firstKept : compactionIndex
+        if (replayThrough >= 0) start = replayThrough + 1
+        if (isObject(compaction.details) && compaction.details.kind === "experimental-context-rollover") {
+            request = branch.findLast((entry, index) => index > resetIndex && index < compactionIndex && isRolloverRequest(entry))
+        }
+    }
+    const notesId = getContextNotes(branch)?.entryId
+    const modeId = branch.findLast(entry => entry.type === "mode_change")?.id
+
+    const entries: SessionEntry[] = []
+    let parentId: string | null = null
+    for (const [index, entry] of branch.entries()) {
+        const {id, timestamp} = entry
+        if (index === replayThrough && id !== notesId && entry !== request) {
+            entries.push({type: "custom", customType: "agent-core.replay-boundary", id, parentId, timestamp})
+        } else if (id === notesId || id === modeId || entry.type === "ttsr_injection" || entry === request || entry === compaction ||
+            (index >= start && entry.type !== "compaction")) {
+            entries.push({...entry, parentId, activeLeafId: undefined})
+        } else {
+            continue
+        }
+        parentId = id
+    }
+    return structuredClone(entries)
+}
+
+function compactionEntries(event: {type: string; payload: unknown}): SessionEntry[] | undefined {
+    const {type, payload} = event
+    if (!payload || typeof payload !== "object" || !("entries" in payload) || !Array.isArray(payload.entries)) return undefined
+    if (type === "context.compaction.result" ||
+        (type === "context.compaction.ended" && "status" in payload && payload.status === "succeeded")) {
+        return payload.entries as SessionEntry[]
+    }
+}
+
 export function restoreHistory(sessionManager: SessionManager, history: readonly AgentEvent[]): void {
+    const pendingCalls = new Map<string, string>()
+    let checkpointIndex = -1
+    for (let index = history.length - 1; index >= 0; index--) {
+        const event = history[index]
+        const entries = event && compactionEntries(event)
+        if (!entries) continue
+        checkpointIndex = index
+        for (const entry of structuredClone(entries)) {
+            sessionManager.ingestReplicatedEntry(entry)
+            if (entry.type !== "message") continue
+            if (entry.message.role === "assistant") {
+                for (const part of entry.message.content) {
+                    if (part.type === "toolCall") pendingCalls.set(part.id, part.name)
+                }
+            } else if (entry.message.role === "toolResult") {
+                pendingCalls.delete(entry.message.toolCallId)
+            }
+        }
+        break
+    }
+    const tail = history.slice(checkpointIndex + 1)
     const calls = new Map<string, Map<string, ToolReady>>()
     const results = new Map<string, ToolResultEvent>()
     const turns = new Map<string, Outcome>()
-    for (const event of history) {
+    for (const event of tail) {
         switch (event.type) {
             case "tool.call.ready": {
                 const {messageId, toolCallId} = event.payload
@@ -63,8 +147,16 @@ export function restoreHistory(sessionManager: SessionManager, history: readonly
         }
     }
 
-    for (const event of history) {
-        if (event.type !== "message.ended") continue
+    for (const event of tail) {
+        if (event.type === "tool.execution.ended") {
+            const {toolCallId} = event.payload
+            const toolName = pendingCalls.get(toolCallId)
+            if (toolName !== undefined) {
+                sessionManager.appendMessage(restoreToolResult(toolCallId, toolName, event.timestamp, event))
+                pendingCalls.delete(toolCallId)
+            }
+        }
+        if (event.type !== "message.ended" || event.payload.content === undefined) continue
         const {role, messageId} = event.payload
         const content: AssistantMessage["content"] = []
         const toolResults: ToolResultMessage[] = []

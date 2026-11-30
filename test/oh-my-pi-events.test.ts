@@ -1,7 +1,9 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import type {AssistantMessage} from "@oh-my-pi/pi-ai"
+import {SessionManager} from "@oh-my-pi/pi-coding-agent/session/session-manager"
 import {toEvents} from "../src/agent/oh-my-pi/events.ts"
+import {captureCompaction} from "../src/agent/oh-my-pi/history.ts"
 
 test("Pi message completions expose usage for assistant messages", () => {
     const {convert} = toEvents("session")
@@ -85,14 +87,17 @@ test("Pi retry events share the enclosing run and preserve the attempt outcome",
 })
 
 test("Pi compaction retains its original scope and correlates manual and automatic results", () => {
-    const {convert} = toEvents("session")
+    const sessionManager = SessionManager.inMemory()
+    const firstKeptEntryId = sessionManager.appendMessage({role: "user", content: "Retained", timestamp: 1})
+    const result = {summary: "summary", firstKeptEntryId, tokensBefore: 100}
+    sessionManager.appendCompaction(result.summary, undefined, firstKeptEntryId, result.tokensBefore)
+    const {convert} = toEvents("session", () => captureCompaction(sessionManager))
     const [manualStart] = convert({type: "manual_compaction_start", mode: "summary"})
     const [run] = convert({type: "agent_start"})
     const [autoStart] = convert({type: "auto_compaction_start", reason: "overflow", action: "context-full"})
-    const [manualEnd] = convert({type: "manual_compaction_end", aborted: false, skipped: true})
-    const [autoEnd] = convert({
-        type: "auto_compaction_end", action: "context-full", aborted: false, willRetry: true,
-        result: {summary: "summary", firstKeptEntryId: "entry", tokensBefore: 100},
+    const [manualEnd, skippedResult] = convert({type: "manual_compaction_end", aborted: false, skipped: true})
+    const [autoEnd, autoResult] = convert({
+        type: "auto_compaction_end", action: "context-full", aborted: false, willRetry: true, result,
     })
 
     assert.ok(manualStart?.type === "context.compaction.started")
@@ -102,9 +107,84 @@ test("Pi compaction retains its original scope and correlates manual and automat
     assert.equal(manualEnd.runId, undefined)
     assert.equal(manualEnd.payload.compactionId, manualStart.payload.compactionId)
     assert.equal(manualEnd.payload.status, "skipped")
+    assert.equal("entries" in manualEnd.payload, false)
+    assert.equal(skippedResult, undefined)
+    assert.ok(autoResult?.type === "context.compaction.result")
     assert.equal(autoEnd.runId, run?.runId)
     assert.equal(autoEnd.payload.compactionId, autoStart.payload.compactionId)
     assert.equal(autoEnd.payload.status, "succeeded")
     assert.equal(autoEnd.payload.tokensBefore, 100)
     assert.equal(autoEnd.payload.willRetry, true)
+    assert.equal("entries" in autoEnd.payload, false)
+    assert.equal(autoResult.payload.compactionId, autoStart.payload.compactionId)
+    assert.equal(autoResult.runId, run?.runId)
+    assert.equal(autoResult.payload.summary, result.summary)
+    assert.equal(autoResult.payload.tokensBefore, 100)
+    assert.deepEqual(autoResult.payload.entries, JSON.parse(JSON.stringify(sessionManager.getBranch())))
+
+    convert({type: "agent_end", messages: []})
+    const [idleStart] = convert({type: "manual_compaction_start", mode: "summary"})
+    const [idleEnd, idleResult] = convert({type: "manual_compaction_end", aborted: false, result})
+    assert.ok(idleStart?.type === "context.compaction.started")
+    assert.ok(idleEnd?.type === "context.compaction.ended")
+    assert.equal(idleEnd.runId, undefined)
+    assert.equal(idleEnd.payload.compactionId, idleStart.payload.compactionId)
+    assert.equal(idleEnd.payload.status, "succeeded")
+    assert.ok(idleResult?.type === "context.compaction.result")
+    assert.equal(idleResult.runId, undefined)
+    assert.equal(idleResult.payload.compactionId, idleStart.payload.compactionId)
+    assert.deepEqual(idleResult.payload.entries, autoResult.payload.entries)
+})
+
+test("Pi checkpoints a successful shake without a summary", () => {
+    const sessionManager = SessionManager.inMemory()
+    sessionManager.appendMessage({role: "user", content: "Context before reset", timestamp: 1})
+    sessionManager.appendResetBoundary()
+    const retained = sessionManager.appendMessage({role: "user", content: "Shaken context", timestamp: 2})
+    const {convert} = toEvents("session", rewriteOnly => captureCompaction(sessionManager, rewriteOnly))
+    const [started] = convert({type: "auto_compaction_start", reason: "idle", action: "shake"})
+    const [ended, result] = convert({
+        type: "auto_compaction_end", action: "shake", result: undefined, aborted: false, willRetry: false,
+    })
+
+    assert.ok(started?.type === "context.compaction.started")
+    assert.ok(ended?.type === "context.compaction.ended")
+    assert.equal(ended.payload.compactionId, started.payload.compactionId)
+    assert.ok(result?.type === "context.compaction.result")
+    assert.equal(result.payload.compactionId, started.payload.compactionId)
+    assert.equal(result.payload.summary, undefined)
+    assert.deepEqual(result.payload.entries, JSON.parse(JSON.stringify([{
+        ...sessionManager.getEntry(retained), parentId: null,
+    }])))
+    assert.equal(ended.payload.status, "succeeded")
+})
+
+test("Pi emits compaction results only after success", () => {
+    let captures = 0
+    const {convert} = toEvents("session", () => {
+        captures++
+        return undefined
+    })
+    for (const outcome of [
+        {aborted: true},
+        {aborted: false, skipped: true},
+        {aborted: false, errorMessage: "Summarization failed"},
+    ]) {
+        convert({type: "manual_compaction_start"})
+        const events = convert({type: "manual_compaction_end", ...outcome})
+        assert.equal(events.length, 1)
+        assert.equal(events[0]?.type, "context.compaction.ended")
+    }
+    assert.equal(captures, 0)
+
+    convert({type: "manual_compaction_start"})
+    const [ended, result] = convert({type: "manual_compaction_end", aborted: false,
+        result: {summary: "Summary without a checkpoint", firstKeptEntryId: "entry", tokensBefore: 500}})
+    assert.ok(ended?.type === "context.compaction.ended")
+    assert.ok(result?.type === "context.compaction.result")
+    assert.equal(result.payload.summary, "Summary without a checkpoint")
+    assert.equal(result.payload.entries, undefined)
+    assert.equal(result.payload.compactionId, ended.payload.compactionId)
+    assert.ok(result.seq > ended.seq)
+    assert.equal(captures, 1)
 })

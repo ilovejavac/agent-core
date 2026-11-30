@@ -94,9 +94,7 @@ test("live listeners receive thinking deltas and message completion with usage",
     assert.deepEqual(written.filter(event => event.type === "message.delta").map(event => [event.payload.kind, event.payload.delta]), [
         ["thinking_summary", "abc"],
     ])
-    assert.deepEqual(written.at(-2), {...finalMessage, seq: 2, payload: {
-        messageId: "message", role: "assistant", usage: finalMessage.payload.usage,
-    }})
+    assert.deepEqual(written.at(-2), finalMessage)
     assert.deepEqual(written.at(-1), {...ended, seq: 3})
 })
 

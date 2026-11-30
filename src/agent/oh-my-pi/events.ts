@@ -1,5 +1,6 @@
 
 import type {AgentSessionEvent} from "@oh-my-pi/pi-coding-agent/session/agent-session-events"
+import type {SessionEntry} from "@oh-my-pi/pi-coding-agent/session/session-entries"
 import type {AgentEvent, AgentEventData, JsonValue, MessagePart, Outcome} from "../../event.ts"
 import {idWorker} from "../../id-worker.ts"
 
@@ -52,7 +53,7 @@ function messageContent(message: Extract<Message, {role: "user" | "developer" | 
     })
 }
 
-export function toEvents(sessionId: string) {
+export function toEvents(sessionId: string, captureCompaction?: (rewriteOnly: boolean) => SessionEntry[] | undefined) {
     let seq = 0
     let run: Run | undefined
     const compactions = new Map<CompactionTrigger, {id: string; runId?: string; strategy?: string}>()
@@ -111,22 +112,42 @@ export function toEvents(sessionId: string) {
             }
             case "auto_compaction_end":
             case "manual_compaction_end": {
-                const trigger = event.type === "auto_compaction_end" ? "automatic" : "manual"
+                const trigger: CompactionTrigger = event.type === "auto_compaction_end" ? "automatic" : "manual"
                 const compaction = compactions.get(trigger)
                 compactions.delete(trigger)
                 const runId = compaction ? compaction.runId : run?.id
                 const strategy = event.type === "auto_compaction_end" ? event.action : compaction?.strategy
-                const status = event.aborted ? "cancelled" : event.skipped ? "skipped" : event.result ? "succeeded" : "failed"
-                return [emit({
+                const rewriteOnly = event.type === "auto_compaction_end" && event.action === "shake" && !event.errorMessage
+                const status = event.aborted ? "cancelled" : event.skipped ? "skipped"
+                    : event.result || rewriteOnly ? "succeeded" : "failed"
+                const entries = status === "succeeded" ? jsonValue(captureCompaction?.(rewriteOnly)) : undefined
+                const scope = {
+                    compactionId: compaction?.id ?? idWorker.newId(), trigger,
+                    ...(strategy !== undefined ? {strategy} : {}),
+                }
+                const events = [emit({
                     type: "context.compaction.ended", ...(runId ? {runId} : {}),
                     payload: {
-                        compactionId: compaction?.id ?? idWorker.newId(), trigger, status,
-                        ...(strategy !== undefined ? {strategy} : {}),
+                        ...scope, status,
                         ...(event.type === "auto_compaction_end" ? {willRetry: event.willRetry} : {}),
                         ...(event.result ? {tokensBefore: event.result.tokensBefore} : {}),
                         ...(event.errorMessage ? {error: {message: event.errorMessage}} : {}),
                     },
                 })]
+                if (status === "succeeded") {
+                    events.push(emit({
+                        type: "context.compaction.result", ...(runId ? {runId} : {}),
+                        payload: {
+                            ...scope,
+                            ...(event.result ? {
+                                summary: event.result.summary, shortSummary: event.result.shortSummary,
+                                tokensBefore: event.result.tokensBefore,
+                            } : {}),
+                            ...(Array.isArray(entries) ? {entries} : {}),
+                        },
+                    }))
+                }
+                return events
             }
         }
 

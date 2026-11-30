@@ -200,10 +200,10 @@ export class SessionManager {
 
         try {
             unsubscribe = agent.subscribe(event => {
-                if (event.type !== "message.delta") {
-                    historyWrites = historyWrites.then(() => this.store.append_history_to_store(id, event))
-                        .catch(error => console.error("事件写入历史失败", id, event.type, error))
-                }
+                if (event.type === "message.delta") return
+                historyWrites = historyWrites.then(() => this.store.append_history_to_store(id, event))
+                    .catch(error => console.error("事件写入历史失败", id, event.type, error))
+                if (event.type === "context.compaction.result") return
                 this.listeners.get(id)?.push(event)
             })
 

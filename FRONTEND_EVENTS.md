@@ -4,6 +4,8 @@
 
 服务端通过 `createManager(store, life)` 创建管理器，再用 `manager.bindListener(sessionId, listener)` 绑定会话的实时事件。每个会话只能绑定一个 listener，重复绑定会直接跳过并保留原绑定，返回的解绑函数不执行任何操作。前端先建立会话订阅，再提交用户输入。绑定持续到调用返回的解绑函数，连接断开时应调用它。历史记录由业务服务通过 `HistoryStore.load_history_from_store(sessionId)` 提供。
 
+实时监听器通过 `context.compaction.started` 和 `context.compaction.ended` 展示压缩状态。`context.compaction.result` 包含摘要和恢复快照，只追加到历史，不投递给前端；业务服务向前端返回历史记录时应过滤该事件。旧历史的 `context.compaction.ended` 如带有 `payload.entries`，也应移除该字段。
+
 ```ts
 import type { SessionManager } from "@centlu/agent-core"
 
@@ -50,8 +52,7 @@ function subscribe(url: string, onEvent: (event: AgentEventDelivery) => void) {
 | `run.ended` | `{ status, error? }` | 结束对应运行。 |
 | `turn.started` / `turn.ended` | `{ turnId }` / `{ turnId, status }` | 按 `turnId` 更新轮次状态。一个 turn 结束后，运行可以继续。 |
 | `message.started` | `{ messageId, role }` | 创建消息占位。`role` 为 `user`、`assistant` 或 `system`。用户输入可在提交时直接显示。 |
-| `message.ended` | `{ messageId, role, usage? }` | 标记消息完成。助手消息的 `usage` 记录本次模型调用的用量。 |
-| `message.delta` | `{ messageId, partIndex, kind, delta }` | 按 `messageId` 和 `partIndex` 追加 `delta`。`kind` 为 `text` 或 `thinking_summary`，分别渲染正文和思考摘要。 |
+| `message.ended` | `{ messageId, role, content?, usage? }` | 按 `content` 展示完整消息。助手消息的 `usage` 记录本次模型调用的用量。 |
 | `tool.call.ready` | `{ toolCallId, messageId, toolName, args? }` | 创建或更新工具卡片，并关联到发起它的消息。 |
 | `tool.execution.started` | `{ toolCallId, toolName }` | 将工具标记为执行中。也可以在此时创建工具卡片。 |
 | `tool.execution.updated` | `{ toolCallId, snapshot }` | 用最新快照覆盖进度。 |
@@ -65,41 +66,37 @@ function subscribe(url: string, onEvent: (event: AgentEventDelivery) => void) {
 
 `usage` 包含 `input`、`output`、`cacheRead`、`cacheWrite`、`totalTokens` 和 `cost`。模型提供额外统计时，也可能包含 `contextTokens`、`reasoningTokens` 等字段。可以按 `runId` 汇总已收到的助手消息用量，并用 `messageId` 对实时和历史事件去重。
 
-同一消息部分的 `message.delta` 默认在 16 ms 内合并成一批，批内没有字符数限制。切换消息部分（如从思考摘要切到正文），或收到 `message.ended`、`turn.ended`、`run.ended` 时，待发文本立即进入发送队列。工具调用、进度和结果可在待发文本仍在合并时送达。前端按事件自身的 `runId`、`turnId`、`messageId` 和 `toolCallId` 更新对应对象。
+管理器丢弃 `message.delta`，前端从 `message.ended.content` 读取完整正文和思考摘要。前端按事件自身的 `runId`、`turnId`、`messageId` 和 `toolCallId` 更新对应对象。
 
 ## 一次运行，两轮模型交互
 
 用户问「项目用的是什么运行时？」第一轮发起读取 `package.json` 的工具调用。第二轮读取工具结果后输出答案。两轮共用 `sessionId` 和 `runId`，各自有独立的 `turnId` 和助手 `messageId`。
 
-下面每行代表一条实时事件。示例使用短 ID，实际接入时按不透明字符串处理。`tool.call.ready` 在第一轮的最后一个文本分片之前到达。
+下面每行代表一条实时事件。示例使用短 ID，实际接入时按不透明字符串处理。完整消息在 `message.ended` 到达，`tool.call.ready` 关联消息中的工具调用。
 
 ```jsonl
 {"type":"run.started","id":"e1","sessionId":"s1","runId":"r1","seq":1,"timestamp":1780000000000,"payload":null}
 {"type":"turn.started","id":"e2","sessionId":"s1","runId":"r1","turnId":"t1","seq":2,"timestamp":1780000000000,"payload":{"turnId":"t1"}}
 {"type":"message.started","id":"e3","sessionId":"s1","runId":"r1","turnId":"t1","seq":3,"timestamp":1780000000000,"payload":{"messageId":"u1","role":"user"}}
-{"type":"message.ended","id":"e4","sessionId":"s1","runId":"r1","turnId":"t1","seq":4,"timestamp":1780000000000,"payload":{"messageId":"u1","role":"user"}}
+{"type":"message.ended","id":"e4","sessionId":"s1","runId":"r1","turnId":"t1","seq":4,"timestamp":1780000000000,"payload":{"messageId":"u1","role":"user","content":[{"partIndex":0,"kind":"text","text":"项目用的是什么运行时？"}]}}
 {"type":"message.started","id":"e5","sessionId":"s1","runId":"r1","turnId":"t1","seq":5,"timestamp":1780000000001,"payload":{"messageId":"m1","role":"assistant"}}
-{"type":"message.delta","id":"e6","sessionId":"s1","runId":"r1","turnId":"t1","seq":6,"timestamp":1780000000002,"payload":{"messageId":"m1","partIndex":0,"kind":"thinking_summary","delta":"先看项目配置。"}}
-{"type":"tool.call.ready","id":"e7","sessionId":"s1","runId":"r1","turnId":"t1","seq":7,"timestamp":1780000000019,"payload":{"toolCallId":"c1","messageId":"m1","toolName":"read","args":{"path":"package.json"}}}
-{"type":"message.delta","id":"e8","sessionId":"s1","runId":"r1","turnId":"t1","seq":8,"timestamp":1780000000018,"payload":{"messageId":"m1","partIndex":0,"kind":"thinking_summary","delta":"确认运行时。"}}
-{"type":"message.ended","id":"e9","sessionId":"s1","runId":"r1","turnId":"t1","seq":9,"timestamp":1780000000019,"payload":{"messageId":"m1","role":"assistant","usage":{"input":100,"output":20,"cacheRead":0,"cacheWrite":0,"totalTokens":120,"cost":{"input":0.0001,"output":0.0002,"cacheRead":0,"cacheWrite":0,"total":0.0003}}}}
-{"type":"tool.execution.started","id":"e10","sessionId":"s1","runId":"r1","turnId":"t1","seq":10,"timestamp":1780000000020,"payload":{"toolCallId":"c1","toolName":"read"}}
-{"type":"tool.execution.ended","id":"e11","sessionId":"s1","runId":"r1","turnId":"t1","seq":11,"timestamp":1780000000021,"payload":{"toolCallId":"c1","status":"succeeded","result":{"content":[{"type":"text","text":"bun test"}]}}}
-{"type":"turn.ended","id":"e12","sessionId":"s1","runId":"r1","turnId":"t1","seq":12,"timestamp":1780000000022,"payload":{"turnId":"t1","status":"succeeded"}}
-{"type":"turn.started","id":"e13","sessionId":"s1","runId":"r1","turnId":"t2","seq":13,"timestamp":1780000000023,"payload":{"turnId":"t2"}}
-{"type":"message.started","id":"e14","sessionId":"s1","runId":"r1","turnId":"t2","seq":14,"timestamp":1780000000080,"payload":{"messageId":"m2","role":"assistant"}}
-{"type":"message.delta","id":"e15","sessionId":"s1","runId":"r1","turnId":"t2","seq":15,"timestamp":1780000000080,"payload":{"messageId":"m2","partIndex":0,"kind":"text","delta":"项目使用 Bu"}}
-{"type":"message.delta","id":"e16","sessionId":"s1","runId":"r1","turnId":"t2","seq":16,"timestamp":1780000000080,"payload":{"messageId":"m2","partIndex":0,"kind":"text","delta":"n。"}}
-{"type":"message.ended","id":"e17","sessionId":"s1","runId":"r1","turnId":"t2","seq":17,"timestamp":1780000000085,"payload":{"messageId":"m2","role":"assistant","usage":{"input":40,"output":10,"cacheRead":100,"cacheWrite":0,"totalTokens":150,"cost":{"input":0.00004,"output":0.0001,"cacheRead":0.00001,"cacheWrite":0,"total":0.00015}}}}
-{"type":"turn.ended","id":"e18","sessionId":"s1","runId":"r1","turnId":"t2","seq":18,"timestamp":1780000000085,"payload":{"turnId":"t2","status":"succeeded"}}
-{"type":"run.ended","id":"e19","sessionId":"s1","runId":"r1","seq":19,"timestamp":1780000000086,"payload":{"status":"succeeded"}}
+{"type":"tool.call.ready","id":"e7","sessionId":"s1","runId":"r1","turnId":"t1","seq":6,"timestamp":1780000000019,"payload":{"toolCallId":"c1","messageId":"m1","toolName":"read","args":{"path":"package.json"}}}
+{"type":"message.ended","id":"e9","sessionId":"s1","runId":"r1","turnId":"t1","seq":7,"timestamp":1780000000019,"payload":{"messageId":"m1","role":"assistant","content":[{"partIndex":0,"kind":"thinking_summary","text":"先看项目配置。确认运行时。"},{"partIndex":1,"kind":"tool_call","toolCallId":"c1"}],"usage":{"input":100,"output":20,"cacheRead":0,"cacheWrite":0,"totalTokens":120,"cost":{"input":0.0001,"output":0.0002,"cacheRead":0,"cacheWrite":0,"total":0.0003}}}}
+{"type":"tool.execution.started","id":"e10","sessionId":"s1","runId":"r1","turnId":"t1","seq":8,"timestamp":1780000000020,"payload":{"toolCallId":"c1","toolName":"read"}}
+{"type":"tool.execution.ended","id":"e11","sessionId":"s1","runId":"r1","turnId":"t1","seq":9,"timestamp":1780000000021,"payload":{"toolCallId":"c1","status":"succeeded","result":{"content":[{"type":"text","text":"bun test"}]}}}
+{"type":"turn.ended","id":"e12","sessionId":"s1","runId":"r1","turnId":"t1","seq":10,"timestamp":1780000000022,"payload":{"turnId":"t1","status":"succeeded"}}
+{"type":"turn.started","id":"e13","sessionId":"s1","runId":"r1","turnId":"t2","seq":11,"timestamp":1780000000023,"payload":{"turnId":"t2"}}
+{"type":"message.started","id":"e14","sessionId":"s1","runId":"r1","turnId":"t2","seq":12,"timestamp":1780000000080,"payload":{"messageId":"m2","role":"assistant"}}
+{"type":"message.ended","id":"e17","sessionId":"s1","runId":"r1","turnId":"t2","seq":13,"timestamp":1780000000085,"payload":{"messageId":"m2","role":"assistant","content":[{"partIndex":0,"kind":"text","text":"项目使用 Bun。"}],"usage":{"input":40,"output":10,"cacheRead":100,"cacheWrite":0,"totalTokens":150,"cost":{"input":0.00004,"output":0.0001,"cacheRead":0.00001,"cacheWrite":0,"total":0.00015}}}}
+{"type":"turn.ended","id":"e18","sessionId":"s1","runId":"r1","turnId":"t2","seq":14,"timestamp":1780000000085,"payload":{"turnId":"t2","status":"succeeded"}}
+{"type":"run.ended","id":"e19","sessionId":"s1","runId":"r1","seq":15,"timestamp":1780000000086,"payload":{"status":"succeeded"}}
 ```
 
-用 `messageId` 维护两条助手消息。`m1` 的第 `0` 部分把两个摘要分片拼成「先看项目配置。确认运行时。」工具卡片 `c1` 关联 `m1`。`m2` 的第 `0` 部分是最终回复「项目使用 Bun。」收到 `turn.ended(t1)` 时只关闭 `t1`，收到 `run.ended(r1)` 时再标记本次运行结束。
+用 `messageId` 维护两条助手消息。`m1` 的第 `0` 部分是思考摘要「先看项目配置。确认运行时。」工具卡片 `c1` 关联 `m1`。`m2` 的第 `0` 部分是最终回复「项目使用 Bun。」收到 `turn.ended(t1)` 时只关闭 `t1`，收到 `run.ended(r1)` 时再标记本次运行结束。
 
 ## 历史与断线恢复
 
-实时 `message.delta` 用于临时渲染，历史存储跳过这些增量。历史的 `message.ended` 保留 `usage`，并含完整 `content`，其中各部分通过 `partIndex` 关联，可以是 `{ kind: "text" | "thinking_summary", text }`、`{ kind: "image", data, mimeType }` 或 `{ kind: "tool_call", toolCallId }`。工具和轮次事件也保存在历史中。
+实时和历史的 `message.ended` 均保留 `usage` 和完整 `content`，其中各部分通过 `partIndex` 关联，可以是 `{ kind: "text" | "thinking_summary", text }`、`{ kind: "image", data, mimeType }` 或 `{ kind: "tool_call", toolCallId }`。`message.delta` 不投递也不落库。工具和轮次事件也保存在历史中。
 
 第二轮助手消息对应的历史事件如下。
 

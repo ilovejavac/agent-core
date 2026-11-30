@@ -233,7 +233,7 @@ test("a close queued during disposal cannot close the replacement session", {tim
     assert.deepEqual(await store.recall_pending_messages(input.session), [])
 })
 
-test("stores complete messages and lifecycle events while sending deltas only to the listener", {timeout: 3_000}, async () => {
+test("stores compaction results while delivering only compaction status and complete messages", {timeout: 3_000}, async () => {
     const envelope = {sessionId: "test-session", runId: "run", timestamp: 0}
     const delta: AgentEvent = {
         type: "message.delta", ...envelope, seq: 2, id: "delta",
@@ -253,7 +253,20 @@ test("stores complete messages and lifecycle events while sending deltas only to
     const toolEnded: AgentEvent = {
         type: "tool.execution.ended", ...envelope, seq: 5, id: "tool-end", payload: {toolCallId: "call", status: "succeeded"},
     }
-    const ended: AgentEvent = {type: "turn.ended", ...envelope, seq: 6, id: "turn-end", payload: {turnId: "turn", status: "succeeded"}}
+    const compactionEnded: AgentEvent = {
+        type: "context.compaction.ended", ...envelope, seq: 6, id: "compaction-end", payload: {
+            compactionId: "compaction", trigger: "automatic", status: "succeeded",
+        },
+    }
+    const compactionResult: AgentEvent = {
+        type: "context.compaction.result", ...envelope, seq: 7, id: "compaction-result", payload: {
+            compactionId: "compaction", trigger: "automatic", summary: "Compacted context", entries: [{
+                type: "compaction", id: "pi-entry", parentId: null, timestamp: new Date(0).toISOString(),
+                summary: "Compacted context", firstKeptEntryId: "", tokensBefore: 100,
+            }],
+        },
+    }
+    const ended: AgentEvent = {type: "turn.ended", ...envelope, seq: 8, id: "turn-end", payload: {turnId: "turn", status: "succeeded"}}
     const history: AgentEvent[] = []
     const written: AgentEventDelivery[] = []
     const stored = Promise.withResolvers<void>()
@@ -286,7 +299,9 @@ test("stores complete messages and lifecycle events while sending deltas only to
         }
 
         override async handleInput() {
-            for (const event of [turnStarted, delta, messageEnded, toolStarted, toolEnded, ended]) this.listener?.(event)
+            for (const event of [turnStarted, delta, messageEnded, toolStarted, toolEnded, compactionEnded, compactionResult, ended]) {
+                this.listener?.(event)
+            }
         }
 
         override async waitForEnd() {}
@@ -302,7 +317,7 @@ test("stores complete messages and lifecycle events while sending deltas only to
         async onEvent(event) {
             written.push(event)
             if (event.type === "turn.ended") liveEnded.resolve()
-            if (event.type === "message.delta" && !firstWriteReceived) {
+            if (event.type === "message.ended" && !firstWriteReceived) {
                 firstWriteReceived = true
                 firstWrite.resolve()
                 await release.promise
@@ -314,17 +329,15 @@ test("stores complete messages and lifecycle events while sending deltas only to
         await Promise.all([historyBlocked.promise, firstWrite.promise])
         assert.deepEqual(history, [turnStarted, messageEnded, toolStarted])
         assert.deepEqual(written.map(event => event.type), [
-            "turn.started", "message.delta",
+            "turn.started", "message.ended",
         ])
-        const firstDelta = written.at(-1)
-        assert.ok(firstDelta?.type === "message.delta")
-        assert.equal(firstDelta.payload.delta, delta.payload.delta)
+        assert.deepEqual(written.at(-1), {...messageEnded, seq: 2})
         release.resolve()
         await liveEnded.promise
         assert.deepEqual(history, [turnStarted, messageEnded, toolStarted])
         releaseHistory.resolve()
         await stored.promise
-        assert.deepEqual(history, [turnStarted, messageEnded, toolStarted, toolEnded, ended])
+        assert.deepEqual(history, [turnStarted, messageEnded, toolStarted, toolEnded, compactionEnded, compactionResult, ended])
     } finally {
         release.resolve()
         releaseHistory.resolve()
@@ -334,12 +347,13 @@ test("stores complete messages and lifecycle events while sending deltas only to
             unbind()
         }
     }
-    assert.equal(written.filter(event => event.type === "message.delta").map(event => event.payload.delta).join(""), delta.payload.delta)
-    assert.deepEqual(written.filter(event => event.type !== "message.delta").map(event => [event.type, event.payload]), [
+    assert.equal(written.some(event => event.type === "message.delta" || event.type === "context.compaction.result"), false)
+    assert.deepEqual(written.map(event => [event.type, event.payload]), [
         ["turn.started", turnStarted.payload],
-        ["message.ended", {messageId: "message", role: "assistant"}],
+        ["message.ended", messageEnded.payload],
         ["tool.execution.started", toolStarted.payload],
         ["tool.execution.ended", toolEnded.payload],
+        ["context.compaction.ended", {compactionId: "compaction", trigger: "automatic", status: "succeeded"}],
         ["turn.ended", ended.payload],
     ])
 })

@@ -10,15 +10,15 @@ See the [frontend event integration guide](FRONTEND_EVENTS.md) for JSON shapes, 
 
 Oh My Pi keeps the same `runId` across `run.paused` and `run.resumed`. A new Pi run after a terminal event gets a new ID. Disposing the adapter ends any still-open run as cancelled. Automatic retry events report scheduled attempts and their overall outcome. Manual and automatic context compaction report start and end, including skips and cancellations. Idle compaction has no `runId`.
 
-Apply live `message.delta` by `messageId` and `partIndex`. Live `message.ended` marks completion with `messageId` and `role`. Assistant completions carry per-message `usage` in both the live and stored events. Read complete content, including thinking summaries, from the stored `message.ended` event. Tool updates carry replaceable snapshots and use `toolCallId` to correlate concurrent calls.
+Live `message.ended` carries the complete message content, `messageId`, and `role`. Assistant completions carry per-message `usage` in both the live and stored events. The manager discards `message.delta` events. Tool updates carry replaceable snapshots and use `toolCallId` to correlate concurrent calls.
 
-`AgentEventListener` batches text and thinking deltas for up to 16 ms by default, with no character limit per batch. Switching message parts or receiving `message.ended`, `turn.ended`, or `run.ended` queues the pending text immediately. Tool calls, progress, and results go straight to the listener's send queue and can arrive while a text batch is still collecting.
+`AgentEventListener` delivers complete messages, tool calls, progress, results, and lifecycle status through the listener's send queue.
 
 Create the manager with `createManager(store, life)` and bind one listener per session with `manager.bindListener(sessionId, listener)`. A duplicate bind leaves the current listener active and returns a no-op cleanup function. Call the returned function when the connection closes. The binding lasts until explicitly removed, including across submissions and session restarts. In a multi-Pod deployment, bind on the manager running the session or forward events from that Pod through the application.
 
-History stores receive the original non-delta events. Live delivery proceeds independently of history writes. The listener's `seq` orders live delivery within each binding and running session. Load the stored events for historical playback or to recover complete messages after reconnecting.
+History stores receive the original non-delta events. Successful compaction emits `context.compaction.result` with the summary and opaque JSON `entries` for restoration. This event is stored without being delivered to listeners; omit it when serving history for frontend playback. Listeners receive `context.compaction.started` and `context.compaction.ended` to display compaction status. Live delivery proceeds independently of history writes. The listener's `seq` orders live delivery within each binding and running session.
 
-When `createManager` opens or reopens a session, it loads that session's events in append order and uses completed messages and tool results to seed the in-memory Pi context before processing input. Restoration does not emit historical events. Compaction summaries and provider-native metadata are unavailable in the stored event format.
+When `createManager` opens a session, it restores the latest available compaction snapshot and replays later message and tool events from the same session in append order. Without a snapshot, it reconstructs messages and tool results from the entire stored stream. A compaction snapshot contains retained entries, the summary when present, and any provider-native compaction data.
 
 ## Custom MCP Configuration
 

@@ -7,7 +7,7 @@ import type {AgentEvent, AgentOptions, UserOperation} from "../../model.ts"
 import {AbstractAgent, type AgentCore} from "../core.ts"
 import {applyTurnConfig} from "./config.ts";
 import {toEvents} from "./events.ts"
-import {restoreHistory} from "./history.ts"
+import {captureCompaction, restoreHistory} from "./history.ts"
 import {applyMcpConfig} from "./mcp.ts"
 import {loadConfiguredSkills} from "./skills.ts"
 
@@ -39,7 +39,7 @@ class OhMyPiAgent extends AbstractAgent {
 
     constructor(id: string, private readonly core: AgentSession, private readonly mcpManager?: MCPManager) {
         super(id)
-        this.events = toEvents(id)
+        this.events = toEvents(id, rewriteOnly => captureCompaction(core.sessionManager, rewriteOnly))
     }
 
     override subscribe(listener: (event: AgentEvent) => void): () => void {
