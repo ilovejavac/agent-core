@@ -1,5 +1,7 @@
 # Agent Core
 
+Requires Bun 1.4.0 or later for native `Temporal` support.
+
 ## Agent Events
 
 See the [frontend event integration guide](FRONTEND_EVENTS.md) for JSON shapes, rendering rules, and a multi-turn example.

@@ -59,7 +59,8 @@ export function toEvents(sessionId: string) {
 
     function emit(data: AgentEventData, turnId?: string): AgentEvent {
         return {
-            ...data, id: idWorker.newId(), sessionId, seq: ++seq, timestamp: Date.now(),
+            ...data, id: idWorker.newId(), sessionId, seq: ++seq,
+            timestamp: Temporal.Now.instant().epochMilliseconds,
             ...(turnId ? {turnId} : {}),
         }
     }

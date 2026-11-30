@@ -66,7 +66,8 @@ test("a fresh Pi session resumes from stored messages and paired tool results", 
             userContent = context.messages.find(message => message.role === "user")?.content
             const message: AssistantMessage = {
                 role: "assistant", content: [{type: "text", text: "Continued."}],
-                api: model.api, provider: model.provider, model: model.id, stopReason: "stop", timestamp: Date.now(),
+                api: model.api, provider: model.provider, model: model.id, stopReason: "stop",
+                timestamp: Temporal.Now.instant().epochMilliseconds,
                 usage: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
                     cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0}},
             }

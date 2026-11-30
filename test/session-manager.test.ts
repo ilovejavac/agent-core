@@ -81,7 +81,7 @@ test("another Pod can interrupt a running session during remote close and wait f
         private emitRunEnd(status: "succeeded" | "cancelled" | "unknown") {
             listener?.({
                 type: "run.ended", id: String(++seq), sessionId: this.id,
-                runId: "test-run", seq, timestamp: Date.now(), payload: {status},
+                runId: "test-run", seq, timestamp: Temporal.Now.instant().epochMilliseconds, payload: {status},
             })
         }
 

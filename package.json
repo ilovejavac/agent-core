@@ -1,6 +1,6 @@
 {
   "name": "@centlu/agent-core",
-  "version": "1.1.5",
+  "version": "1.1.6",
   "description": "Core TypeScript types for Bun-based agents.",
   "repository": {
     "type": "git",
@@ -14,12 +14,9 @@
   "files": [
     "src"
   ],
-  "scripts": {
-    "typecheck": "tsc --noEmit"
-  },
   "devDependencies": {
     "@types/bun": "latest",
-    "typescript": "^5"
+    "typescript": "^6.0.3"
   },
   "publishConfig": {
     "access": "public"

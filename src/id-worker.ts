@@ -26,7 +26,7 @@ function createIdWorker() {
     let lastTimestamp = -1;
 
     function nextID(): bigint {
-        let timestamp = Date.now();
+        let timestamp = Temporal.Now.instant().epochMilliseconds;
 
         if (timestamp === lastTimestamp) {
             sequence = (sequence + 1n) & SEQUENCE_MASK;
@@ -81,9 +81,9 @@ function createIdWorker() {
 }
 
 function untilNextMillis(last: number): number {
-    let timestamp = Date.now();
+    let timestamp = Temporal.Now.instant().epochMilliseconds;
     while (timestamp <= last) {
-        timestamp = Date.now();
+        timestamp = Temporal.Now.instant().epochMilliseconds;
     }
     return timestamp;
 }

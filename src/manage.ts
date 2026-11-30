@@ -127,7 +127,7 @@ export class SessionManager {
 
     private async closeRemoteSession(id: string, owner: string | true): Promise<void> {
         const replyTo = `${closeReplyPrefix}${crypto.randomUUID()}`
-        const expiresAt = Date.now() + remoteCloseTimeout
+        const expiresAt = Temporal.Now.instant().epochMilliseconds + remoteCloseTimeout
         const ownerId = typeof owner === "string" ? owner : undefined
         const signal = AbortSignal.timeout(remoteCloseTimeout)
         await this.store.submit_pending_messages({kind: "session-close", session: id, replyTo, expiresAt, ownerId})
@@ -186,7 +186,7 @@ export class SessionManager {
 
     private async replyToCloseRequests(requests: SessionCloseRequest[], error?: string): Promise<void> {
         await Promise.all(requests.map(async ({replyTo, expiresAt}) => {
-            if (expiresAt <= Date.now()) return
+            if (expiresAt <= Temporal.Now.instant().epochMilliseconds) return
             await this.store.submit_pending_messages({
                 kind: "session-close-result", session: replyTo, expiresAt, error,
             })
@@ -239,7 +239,7 @@ export class SessionManager {
 
             for (const message of batch) {
                 if ("kind" in message) {
-                    if (message.kind === "session-close" && message.expiresAt > Date.now() &&
+                    if (message.kind === "session-close" && message.expiresAt > Temporal.Now.instant().epochMilliseconds &&
                         (message.ownerId === undefined || message.ownerId === state.ownerId)) {
                         state.closeRequests.push(message)
                         this.beginClose(state)
