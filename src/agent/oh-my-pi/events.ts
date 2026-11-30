@@ -120,7 +120,10 @@ export function toEvents(sessionId: string, captureCompaction?: (rewriteOnly: bo
                 const rewriteOnly = event.type === "auto_compaction_end" && event.action === "shake" && !event.errorMessage
                 const status = event.aborted ? "cancelled" : event.skipped ? "skipped"
                     : event.result || rewriteOnly ? "succeeded" : "failed"
-                const entries = status === "succeeded" ? jsonValue(captureCompaction?.(rewriteOnly)) : undefined
+                const checkpoint = status === "succeeded" ? captureCompaction?.(rewriteOnly) : undefined
+                const tokensAfter = event.result
+                    ? checkpoint?.findLast(entry => entry.type === "compaction")?.tokensAfter
+                    : undefined
                 const scope = {
                     compactionId: compaction?.id ?? idWorker.newId(), trigger,
                     ...(strategy !== undefined ? {strategy} : {}),
@@ -131,10 +134,18 @@ export function toEvents(sessionId: string, captureCompaction?: (rewriteOnly: bo
                         ...scope, status,
                         ...(event.type === "auto_compaction_end" ? {willRetry: event.willRetry} : {}),
                         ...(event.result ? {tokensBefore: event.result.tokensBefore} : {}),
+                        ...(tokensAfter !== undefined ? {
+                            usage: {
+                                input: tokensAfter, output: 0, cacheRead: 0, cacheWrite: 0,
+                                totalTokens: tokensAfter, contextTokens: tokensAfter,
+                                cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0},
+                            },
+                        } : {}),
                         ...(event.errorMessage ? {error: {message: event.errorMessage}} : {}),
                     },
                 })]
                 if (status === "succeeded") {
+                    const entries = jsonValue(checkpoint)
                     events.push(emit({
                         type: "context.compaction.result", ...(runId ? {runId} : {}),
                         payload: {

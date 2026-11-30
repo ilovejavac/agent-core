@@ -256,6 +256,10 @@ test("stores compaction results while delivering only compaction status and comp
     const compactionEnded: AgentEvent = {
         type: "context.compaction.ended", ...envelope, seq: 6, id: "compaction-end", payload: {
             compactionId: "compaction", trigger: "automatic", status: "succeeded",
+            usage: {
+                input: 25, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 25, contextTokens: 25,
+                cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0},
+            },
         },
     }
     const compactionResult: AgentEvent = {
@@ -353,7 +357,7 @@ test("stores compaction results while delivering only compaction status and comp
         ["message.ended", messageEnded.payload],
         ["tool.execution.started", toolStarted.payload],
         ["tool.execution.ended", toolEnded.payload],
-        ["context.compaction.ended", {compactionId: "compaction", trigger: "automatic", status: "succeeded"}],
+        ["context.compaction.ended", compactionEnded.payload],
         ["turn.ended", ended.payload],
     ])
 })

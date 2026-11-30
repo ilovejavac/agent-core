@@ -66,6 +66,7 @@ type EventPayloads = {
         status: Outcome | "skipped"
         willRetry?: boolean
         tokensBefore?: number
+        usage?: MessageUsage
         error?: EventError
     }
     "context.compaction.result": Compaction & {

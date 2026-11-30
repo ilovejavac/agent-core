@@ -89,8 +89,12 @@ test("Pi retry events share the enclosing run and preserve the attempt outcome",
 test("Pi compaction retains its original scope and correlates manual and automatic results", () => {
     const sessionManager = SessionManager.inMemory()
     const firstKeptEntryId = sessionManager.appendMessage({role: "user", content: "Retained", timestamp: 1})
-    const result = {summary: "summary", firstKeptEntryId, tokensBefore: 100}
-    sessionManager.appendCompaction(result.summary, undefined, firstKeptEntryId, result.tokensBefore)
+    const result = {summary: "summary", firstKeptEntryId, tokensBefore: 25251}
+    sessionManager.appendCompaction(result.summary, undefined, firstKeptEntryId, result.tokensBefore, {tokensAfter: 7000})
+    const usage = {
+        input: 7000, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 7000, contextTokens: 7000,
+        cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0},
+    }
     const {convert} = toEvents("session", () => captureCompaction(sessionManager))
     const [manualStart] = convert({type: "manual_compaction_start", mode: "summary"})
     const [run] = convert({type: "agent_start"})
@@ -108,18 +112,20 @@ test("Pi compaction retains its original scope and correlates manual and automat
     assert.equal(manualEnd.payload.compactionId, manualStart.payload.compactionId)
     assert.equal(manualEnd.payload.status, "skipped")
     assert.equal("entries" in manualEnd.payload, false)
+    assert.equal("usage" in manualEnd.payload, false)
     assert.equal(skippedResult, undefined)
     assert.ok(autoResult?.type === "context.compaction.result")
     assert.equal(autoEnd.runId, run?.runId)
     assert.equal(autoEnd.payload.compactionId, autoStart.payload.compactionId)
     assert.equal(autoEnd.payload.status, "succeeded")
-    assert.equal(autoEnd.payload.tokensBefore, 100)
+    assert.equal(autoEnd.payload.tokensBefore, result.tokensBefore)
     assert.equal(autoEnd.payload.willRetry, true)
     assert.equal("entries" in autoEnd.payload, false)
+    assert.deepEqual(autoEnd.payload.usage, usage)
     assert.equal(autoResult.payload.compactionId, autoStart.payload.compactionId)
     assert.equal(autoResult.runId, run?.runId)
     assert.equal(autoResult.payload.summary, result.summary)
-    assert.equal(autoResult.payload.tokensBefore, 100)
+    assert.equal(autoResult.payload.tokensBefore, result.tokensBefore)
     assert.deepEqual(autoResult.payload.entries, JSON.parse(JSON.stringify(sessionManager.getBranch())))
 
     convert({type: "agent_end", messages: []})
@@ -130,6 +136,7 @@ test("Pi compaction retains its original scope and correlates manual and automat
     assert.equal(idleEnd.runId, undefined)
     assert.equal(idleEnd.payload.compactionId, idleStart.payload.compactionId)
     assert.equal(idleEnd.payload.status, "succeeded")
+    assert.deepEqual(idleEnd.payload.usage, usage)
     assert.ok(idleResult?.type === "context.compaction.result")
     assert.equal(idleResult.runId, undefined)
     assert.equal(idleResult.payload.compactionId, idleStart.payload.compactionId)
@@ -157,6 +164,7 @@ test("Pi checkpoints a successful shake without a summary", () => {
         ...sessionManager.getEntry(retained), parentId: null,
     }])))
     assert.equal(ended.payload.status, "succeeded")
+    assert.equal("usage" in ended.payload, false)
 })
 
 test("Pi emits compaction results only after success", () => {
@@ -182,6 +190,7 @@ test("Pi emits compaction results only after success", () => {
         result: {summary: "Summary without a checkpoint", firstKeptEntryId: "entry", tokensBefore: 500}})
     assert.ok(ended?.type === "context.compaction.ended")
     assert.ok(result?.type === "context.compaction.result")
+    assert.equal("usage" in ended.payload, false)
     assert.equal(result.payload.summary, "Summary without a checkpoint")
     assert.equal(result.payload.entries, undefined)
     assert.equal(result.payload.compactionId, ended.payload.compactionId)

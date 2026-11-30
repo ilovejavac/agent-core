@@ -60,11 +60,13 @@ function subscribe(url: string, onEvent: (event: AgentEventDelivery) => void) {
 | `retry.started` | `{ attempt, maxAttempts, delayMs, error }` | 展示重试次数、等待时间及原因。 |
 | `retry.ended` | `{ attempt, success, error? }` | 更新重试状态。 |
 | `context.compaction.started` | `{ compactionId, trigger, strategy?, reason? }` | 按 `compactionId` 展示上下文压缩。`trigger` 为 `manual` 或 `automatic`。 |
-| `context.compaction.ended` | `{ compactionId, trigger, strategy?, status, willRetry?, tokensBefore?, error? }` | 更新对应压缩状态。 |
+| `context.compaction.ended` | `{ compactionId, trigger, strategy?, status, willRetry?, tokensBefore?, usage?, error? }` | 更新对应压缩状态。有 `usage.contextTokens` 时刷新会话的上下文占用。 |
 
 `status` 可以是 `succeeded`、`failed`、`cancelled` 或 `unknown`。压缩结束还可以是 `skipped`。`error` 的形状是 `{ message: string, code?: string }`。工具参数、快照及结果都是 JSON 值，展示时按各工具的内容格式处理。
 
 `usage` 包含 `input`、`output`、`cacheRead`、`cacheWrite`、`totalTokens` 和 `cost`。模型提供额外统计时，也可能包含 `contextTokens`、`reasoningTokens` 等字段。可以按 `runId` 汇总已收到的助手消息用量，并用 `messageId` 对实时和历史事件去重。
+
+`context.compaction.ended` 的 `usage` 与 `message.ended` 格式一致。压缩成功时，`input`、`totalTokens` 和 `contextTokens` 直接使用 Oh My Pi 记录的 `tokensAfter`，输出、缓存和费用字段填 `0`。实时和历史回放均可用这个快照替换旧的占用读数。调用量和费用按助手消息的 `usage` 汇总。若此次压缩没有记录 `tokensAfter`，事件省略 `usage`。
 
 管理器丢弃 `message.delta`，前端从 `message.ended.content` 读取完整正文和思考摘要。前端按事件自身的 `runId`、`turnId`、`messageId` 和 `toolCallId` 更新对应对象。
 
