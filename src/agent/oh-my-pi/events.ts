@@ -1,7 +1,7 @@
 
 import type {AgentSessionEvent} from "@oh-my-pi/pi-coding-agent/session/agent-session-events"
 import type {SessionEntry} from "@oh-my-pi/pi-coding-agent/session/session-entries"
-import type {AgentEvent, AgentEventData, JsonValue, MessagePart, Outcome} from "../../event.ts"
+import {AgentSdk, type AgentEvent, type AgentEventData, type JsonValue, type MessagePart, type Outcome} from "../../event.ts"
 import {idWorker} from "../../id-worker.ts"
 
 type Message = Extract<AgentSessionEvent, {type: "message_end"}>["message"]
@@ -60,7 +60,7 @@ export function toEvents(sessionId: string, captureCompaction?: (rewriteOnly: bo
 
     function emit(data: AgentEventData, turnId?: string): AgentEvent {
         return {
-            ...data, id: idWorker.newId(), sessionId, seq: ++seq,
+            ...data, id: idWorker.newId(), sessionId, sdk: AgentSdk.OhMyPi, seq: ++seq,
             timestamp: Temporal.Now.instant().epochMilliseconds,
             ...(turnId ? {turnId} : {}),
         }

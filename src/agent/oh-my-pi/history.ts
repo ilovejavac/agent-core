@@ -4,7 +4,7 @@ import {createCustomMessage, isUserAuthoredMessage} from "@oh-my-pi/pi-coding-ag
 import {getLatestCompactionEntry, getOpenAiRemoteCompactionPayload} from "@oh-my-pi/pi-coding-agent/session/session-context"
 import type {SessionEntry} from "@oh-my-pi/pi-coding-agent/session/session-entries"
 import type {SessionManager} from "@oh-my-pi/pi-coding-agent/session/session-manager"
-import type {AgentEvent, JsonValue, Outcome} from "../../event.ts"
+import {AgentSdk, type AgentEvent, type JsonValue, type Outcome} from "../../event.ts"
 
 type ToolResultEvent = Extract<AgentEvent, {type: "tool.execution.ended"}>
 type ToolReady = Extract<AgentEvent, {type: "tool.call.ready"}>["payload"]
@@ -95,12 +95,15 @@ export function captureCompaction(sessionManager: SessionManager, rewriteOnly = 
     return structuredClone(entries)
 }
 
-function compactionEntries(event: {type: string; payload: unknown}): SessionEntry[] | undefined {
-    const {type, payload} = event
+function compactionEntries(event: {type: string; sdk?: AgentSdk; payload: unknown}): SessionEntry[] | undefined {
+    const {type, sdk, payload} = event
     if (!payload || typeof payload !== "object" || !("entries" in payload) || !Array.isArray(payload.entries)) return undefined
-    if (type === "context.compaction.result" ||
-        (type === "context.compaction.ended" && "status" in payload && payload.status === "succeeded")) {
-        return payload.entries as SessionEntry[]
+    if (type !== "context.compaction.result" &&
+        !(type === "context.compaction.ended" && "status" in payload && payload.status === "succeeded")) return undefined
+    switch (sdk) {
+        case undefined:
+        case AgentSdk.OhMyPi:
+            return payload.entries as SessionEntry[]
     }
 }
 

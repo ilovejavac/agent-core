@@ -6,6 +6,10 @@ export type JsonValue =
 export type Outcome = "succeeded" | "failed" | "cancelled" | "unknown"
 type EventError = { code?: string; message: string }
 
+export enum AgentSdk {
+    OhMyPi = "oh-my-pi",
+}
+
 type MessageHeader = {
     messageId: string
     role: "user" | "assistant" | "system"
@@ -90,6 +94,7 @@ type EventData<Types extends EventType> = {
 type EventEnvelope = {
     id: string
     sessionId: string
+    sdk?: AgentSdk
     turnId?: string
     seq: number
     timestamp: number

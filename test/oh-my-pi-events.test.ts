@@ -4,6 +4,7 @@ import type {AssistantMessage} from "@oh-my-pi/pi-ai"
 import {SessionManager} from "@oh-my-pi/pi-coding-agent/session/session-manager"
 import {toEvents} from "../src/agent/oh-my-pi/events.ts"
 import {captureCompaction} from "../src/agent/oh-my-pi/history.ts"
+import {AgentSdk} from "../src/index.ts"
 
 test("Pi message completions expose usage for assistant messages", () => {
     const {convert} = toEvents("session")
@@ -21,6 +22,8 @@ test("Pi message completions expose usage for assistant messages", () => {
 
     assert.ok(user?.type === "message.ended")
     assert.ok(assistant?.type === "message.ended")
+    assert.equal(user.sdk, AgentSdk.OhMyPi)
+    assert.equal(assistant.sdk, "oh-my-pi")
     assert.equal("usage" in user.payload, false)
     assert.deepEqual(assistant.payload.usage, message.usage)
 })
@@ -115,6 +118,7 @@ test("Pi compaction retains its original scope and correlates manual and automat
     assert.equal("usage" in manualEnd.payload, false)
     assert.equal(skippedResult, undefined)
     assert.ok(autoResult?.type === "context.compaction.result")
+    assert.equal(autoResult.sdk, AgentSdk.OhMyPi)
     assert.equal(autoEnd.runId, run?.runId)
     assert.equal(autoEnd.payload.compactionId, autoStart.payload.compactionId)
     assert.equal(autoEnd.payload.status, "succeeded")
