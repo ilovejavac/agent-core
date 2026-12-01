@@ -60,7 +60,7 @@ export function toEvents(sessionId: string, captureCompaction?: (rewriteOnly: bo
 
     function emit(data: AgentEventData, turnId?: string): AgentEvent {
         return {
-            ...data, id: idWorker.newId(), sessionId, sdk: AgentSdk.OhMyPi, seq: ++seq,
+            ...data, id: idWorker.newId(), sessionId, seq: ++seq,
             timestamp: Temporal.Now.instant().epochMilliseconds,
             ...(turnId ? {turnId} : {}),
         }
@@ -149,7 +149,7 @@ export function toEvents(sessionId: string, captureCompaction?: (rewriteOnly: bo
                     events.push(emit({
                         type: "context.compaction.result", ...(runId ? {runId} : {}),
                         payload: {
-                            ...scope,
+                            ...scope, sdk: AgentSdk.OhMyPi,
                             ...(event.result ? {
                                 summary: event.result.summary, shortSummary: event.result.shortSummary,
                                 tokensBefore: event.result.tokensBefore,

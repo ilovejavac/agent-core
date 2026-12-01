@@ -39,68 +39,64 @@ export type MessagePart = { partIndex: number } & (
 
 type Compaction = { compactionId: string; trigger: "automatic" | "manual"; strategy?: string }
 
-type EventPayloads = {
-    "run.started": null
-    "run.paused": { yielded: boolean; awaiting: boolean }
-    "run.resumed": null
-    "run.ended": { status: Outcome; error?: EventError }
-    "turn.started": { turnId: string }
-    "turn.ended": { turnId: string; status: Outcome }
-    "message.started": MessageHeader
-    "message.delta": {
+type RunEvent<Payload> = { runId: string; payload: Payload }
+type CompactionEvent<Payload> = { runId?: string; payload: Compaction & Payload }
+
+type EventFields = {
+    "run.started": RunEvent<null>
+    "run.paused": RunEvent<{ yielded: boolean; awaiting: boolean }>
+    "run.resumed": RunEvent<null>
+    "run.ended": RunEvent<{ status: Outcome; error?: EventError }>
+    "turn.started": RunEvent<{ turnId: string }>
+    "turn.ended": RunEvent<{ turnId: string; status: Outcome }>
+    "message.started": RunEvent<MessageHeader>
+    "message.delta": RunEvent<{
         messageId: string
         partIndex: number
         kind: "text" | "thinking_summary"
         delta: string
-    }
-    "message.ended": MessageHeader & { usage?: MessageUsage; content?: MessagePart[] }
-    "tool.call.ready": { toolCallId: string; messageId: string; toolName: string; args?: JsonValue }
-    "tool.execution.started": { toolCallId: string; toolName: string }
-    "tool.execution.updated": { toolCallId: string; snapshot: JsonValue }
-    "tool.execution.ended": {
+    }>
+    "message.ended": RunEvent<MessageHeader & { usage?: MessageUsage; content?: MessagePart[] }>
+    "tool.call.ready": RunEvent<{ toolCallId: string; messageId: string; toolName: string; args?: JsonValue }>
+    "tool.execution.started": RunEvent<{ toolCallId: string; toolName: string }>
+    "tool.execution.updated": RunEvent<{ toolCallId: string; snapshot: JsonValue }>
+    "tool.execution.ended": RunEvent<{
         toolCallId: string
         status: Outcome
         result?: JsonValue
         error?: EventError
-    }
-    "retry.started": { attempt: number; maxAttempts: number; delayMs: number; error: EventError }
-    "retry.ended": { attempt: number; success: boolean; error?: EventError }
-    "context.compaction.started": Compaction & { reason?: string }
-    "context.compaction.ended": Compaction & {
+    }>
+    "retry.started": RunEvent<{ attempt: number; maxAttempts: number; delayMs: number; error: EventError }>
+    "retry.ended": RunEvent<{ attempt: number; success: boolean; error?: EventError }>
+    "context.compaction.started": CompactionEvent<{ reason?: string }>
+    "context.compaction.ended": CompactionEvent<{
         status: Outcome | "skipped"
         willRetry?: boolean
         tokensBefore?: number
         usage?: MessageUsage
         error?: EventError
-    }
-    "context.compaction.result": Compaction & {
+    }>
+    "context.compaction.result": CompactionEvent<{
+        sdk: AgentSdk
         summary?: string
         shortSummary?: string
         tokensBefore?: number
         entries?: JsonValue[]
-    }
+    }>
 }
-
-type EventType = keyof EventPayloads
-
-type EventData<Types extends EventType> = {
-    [Type in Types]: { type: Type; payload: EventPayloads[Type] } & (
-        Type extends "context.compaction.started" | "context.compaction.ended" | "context.compaction.result"
-            ? { runId?: string }
-            : { runId: string }
-    )
-}[Types]
 
 type EventEnvelope = {
     id: string
     sessionId: string
-    sdk?: AgentSdk
     turnId?: string
     seq: number
     timestamp: number
 }
 
-export type AgentEventData = EventData<EventType>
+export type AgentEventData = {
+    [Type in keyof EventFields]: { type: Type } & EventFields[Type]
+}[keyof EventFields]
+
 export type AgentEvent = EventEnvelope & AgentEventData
 
 export type AgentEventDelivery = AgentEvent

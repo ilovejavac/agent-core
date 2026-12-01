@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import {setTimeout as sleep} from "node:timers/promises"
-import {SessionManager, type AgentEvent, type AgentEventDelivery, type HistoryStore, type PendingMessage, type Submission, type UserOperation} from "../src/index.ts"
+import {AgentSdk, SessionManager, type AgentEvent, type AgentEventDelivery, type HistoryStore, type PendingMessage, type Submission, type UserOperation} from "../src/index.ts"
 import {AbstractAgent} from "../src/agent/core.ts"
 import {createMemoryAgentLife, createMemoryPendingStore} from "../src/agent/store.ts"
 
@@ -264,7 +264,7 @@ test("stores compaction results while delivering only compaction status and comp
     }
     const compactionResult: AgentEvent = {
         type: "context.compaction.result", ...envelope, seq: 7, id: "compaction-result", payload: {
-            compactionId: "compaction", trigger: "automatic", summary: "Compacted context", entries: [{
+            compactionId: "compaction", trigger: "automatic", sdk: AgentSdk.OhMyPi, summary: "Compacted context", entries: [{
                 type: "compaction", id: "pi-entry", parentId: null, timestamp: new Date(0).toISOString(),
                 summary: "Compacted context", firstKeptEntryId: "", tokensBefore: 100,
             }],

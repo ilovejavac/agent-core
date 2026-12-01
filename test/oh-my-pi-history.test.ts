@@ -113,18 +113,18 @@ test("restores the latest compaction and subsequent messages from a JSON round t
 
     const toolResult = {content: [{type: "text" as const, text: "Read result"}]}
     const history: AgentEvent[] = []
-    const append = (data: AgentEventData, seq: number, sdk?: AgentSdk) => {
-        history.push({...data, id: String(history.length + 1), sessionId: "session", timestamp: 3, seq, sdk})
+    const append = (data: AgentEventData, seq: number) => {
+        history.push({...data, id: String(history.length + 1), sessionId: "session", timestamp: 3, seq})
     }
     append({type: "message.ended", runId: "old-run", payload: {messageId: "old", role: "user", content: [
         {partIndex: 0, kind: "text", text: "Discarded prefix"},
     ]}}, 1)
     append({type: "context.compaction.result", payload: {
-        compactionId: "old", trigger: "manual", entries: JSON.parse(JSON.stringify(older)),
+        compactionId: "old", trigger: "manual", sdk: AgentSdk.OhMyPi, entries: JSON.parse(JSON.stringify(older)),
     }}, 9)
     append({type: "context.compaction.result", payload: {
-        compactionId: "latest", trigger: "automatic", entries: JSON.parse(JSON.stringify(latest)),
-    }}, 1, AgentSdk.OhMyPi)
+        compactionId: "latest", trigger: "automatic", sdk: AgentSdk.OhMyPi, entries: JSON.parse(JSON.stringify(latest)),
+    }}, 1)
     append({type: "tool.execution.ended", runId: "run", payload: {toolCallId: "call", status: "succeeded", result: toolResult}}, 2)
     append({type: "message.ended", runId: "run", payload: {messageId: "post", role: "user", content: [
         {partIndex: 0, kind: "text", text: "Post-compaction question"},
@@ -153,17 +153,21 @@ test("restores the latest compaction and subsequent messages from a JSON round t
 
     const legacy = SessionManager.inMemory()
     const legacyHistory = history.map(event => event.type === "context.compaction.result" && event.payload.entries
-        ? {...event, sdk: undefined, type: "context.compaction.ended", payload: {...event.payload, status: "succeeded"}}
+        ? {...event, type: "context.compaction.ended", payload: {...event.payload, sdk: undefined, status: "succeeded"}}
         : event)
     restoreHistory(legacy, JSON.parse(JSON.stringify(legacyHistory)))
     assert.deepEqual(legacy.buildSessionContext().messages, messages)
 
     const foreignSnapshot = JSON.parse(JSON.stringify({
-        type: "context.compaction.result", id: "foreign", sessionId: "session", sdk: "codex", timestamp: 4, seq: 5,
-        payload: {compactionId: "foreign", trigger: "automatic", entries: older},
+        type: "context.compaction.result", id: "foreign", sessionId: "session", timestamp: 4, seq: 5,
+        payload: {compactionId: "foreign", trigger: "automatic", sdk: "codex", entries: older},
     })) as AgentEvent
     const mixed = SessionManager.inMemory()
-    restoreHistory(mixed, [...history, foreignSnapshot])
+    const legacyTaggedSnapshot = {
+        ...foreignSnapshot, sdk: "codex",
+        payload: {compactionId: "legacy-foreign", trigger: "automatic", entries: older},
+    }
+    restoreHistory(mixed, JSON.parse(JSON.stringify([...history, foreignSnapshot, legacyTaggedSnapshot])))
     assert.deepEqual(mixed.buildSessionContext().messages, messages)
 
     const fallback = SessionManager.inMemory()

@@ -96,11 +96,11 @@ export function captureCompaction(sessionManager: SessionManager, rewriteOnly = 
 }
 
 function compactionEntries(event: {type: string; sdk?: AgentSdk; payload: unknown}): SessionEntry[] | undefined {
-    const {type, sdk, payload} = event
+    const {type, payload} = event
     if (!payload || typeof payload !== "object" || !("entries" in payload) || !Array.isArray(payload.entries)) return undefined
     if (type !== "context.compaction.result" &&
         !(type === "context.compaction.ended" && "status" in payload && payload.status === "succeeded")) return undefined
-    switch (sdk) {
+    switch ("sdk" in payload ? payload.sdk : event.sdk) {
         case undefined:
         case AgentSdk.OhMyPi:
             return payload.entries as SessionEntry[]

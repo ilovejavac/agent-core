@@ -4,7 +4,7 @@
 
 服务端通过 `createManager(store, life)` 创建管理器，再用 `manager.bindListener(sessionId, listener)` 绑定会话的实时事件。每个会话只能绑定一个 listener，重复绑定会直接跳过并保留原绑定，返回的解绑函数不执行任何操作。前端先建立会话订阅，再提交用户输入。绑定持续到调用返回的解绑函数，连接断开时应调用它。历史记录由业务服务通过 `HistoryStore.load_history_from_store(sessionId)` 提供。
 
-实时监听器通过 `context.compaction.started` 和 `context.compaction.ended` 展示压缩状态。`context.compaction.result` 包含摘要和恢复快照，只追加到历史，不投递给前端；业务服务向前端返回历史记录时应过滤该事件。旧历史的 `context.compaction.ended` 如带有 `payload.entries`，也应移除该字段。
+实时监听器通过 `context.compaction.started` 和 `context.compaction.ended` 展示压缩状态。`context.compaction.result` 包含摘要和恢复快照，`payload.sdk` 标识快照来源。该事件只追加到历史，业务服务向前端返回历史记录时应过滤该事件。旧历史的 `context.compaction.ended` 如带有 `payload.entries`，也应移除该字段。
 
 ```ts
 import type { SessionManager } from "@centlu/agent-core"
@@ -37,7 +37,6 @@ function subscribe(url: string, onEvent: (event: AgentEventDelivery) => void) {
 | `type` | 字符串 | 据此分发事件并读取对应的 `payload`。 |
 | `id` | 字符串 | 事件 ID，可用于去重。新生成的 ID 使用小写 36 进制编码，前端按不透明字符串处理。每个实时文本分片有独立 ID。 |
 | `sessionId` | 字符串 | 会话 ID，用于路由到对应的聊天面板。一个会话可包含多次运行。 |
-| `sdk` | `"oh-my-pi"`，旧历史可缺省 | 产生该事件的 SDK，用于识别可恢复的原生压缩快照。 |
 | `runId` | 字符串，可缺省 | 一次 Agent 运行的 ID。通常一次用户提交开启一次运行，运行可包含多个 turn。空闲时的上下文压缩可以没有 `runId`。 |
 | `turnId` | 字符串，可缺省 | 一次模型轮次的 ID。能关联到轮次的消息和工具事件携带它。`turn.started` 和 `turn.ended` 的 `payload.turnId` 是同一个值。 |
 | `seq` | 数字 | 实时流按实际发送顺序编号。历史流按适配器生成顺序编号，两者各自计数。 |
