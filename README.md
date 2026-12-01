@@ -20,6 +20,10 @@ History stores receive the original non-delta events. The payload of `context.co
 
 When `createManager` opens a session, it restores the latest compatible compaction snapshot and replays later message and tool events from the same session in append order. Oh My Pi reads `payload.sdk` and falls back to the legacy top-level `sdk`. It accepts `"oh-my-pi"` snapshots and legacy snapshots without `sdk`. It skips snapshots from other SDKs. Without a compatible snapshot, it reconstructs messages and tool results from the entire stored stream. A compaction snapshot contains retained entries, the summary when present, and any provider-native compaction data.
 
+## Compaction Configuration
+
+The Oh My Pi adapter configures automatic compaction in `src/agent/oh-my-pi/settings.ts`. Each session tries eligible methods in this order: `remote`, `handoff`, `shake`, `soft`. The `soft` method is reported as `context-full` in events.
+
 ## Custom MCP Configuration
 
 Set `Submission.options.setting.mcpJsonPath` to load a JSON file with an `mcpServers` object when the agent session starts. Absolute paths are used directly; relative paths such as `config/mcp.json` are resolved against `Submission.options.cwd`. If the path is omitted or empty, no MCP config is loaded. Only use a trusted config file: it can start local processes.

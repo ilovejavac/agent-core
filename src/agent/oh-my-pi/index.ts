@@ -1,24 +1,24 @@
 import type {MCPManager} from "@oh-my-pi/pi-coding-agent/mcp/manager"
 import type {AgentSession} from "@oh-my-pi/pi-coding-agent/session/agent-session"
 import {USER_INTERRUPT_LABEL} from "@oh-my-pi/pi-coding-agent/session/messages"
-import {SessionManager} from "@oh-my-pi/pi-coding-agent/session/session-manager"
 import {createAgentSession} from "@oh-my-pi/pi-coding-agent/sdk"
 import type {AgentEvent, AgentOptions, UserOperation} from "../../model.ts"
 import {AbstractAgent, type AgentCore} from "../core.ts"
 import {applyTurnConfig} from "./config.ts";
 import {toEvents} from "./events.ts"
-import {captureCompaction, restoreHistory} from "./history.ts"
+import {captureCompaction} from "./history.ts"
 import {applyMcpConfig} from "./mcp.ts"
+import {createOhMyPiSessionManager} from "./session.ts"
+import {createOhMyPiSettings} from "./settings.ts"
 import {loadConfiguredSkills} from "./skills.ts"
 
 export async function CreateOhMyPiAgent(
     id: string, options: AgentOptions, history: readonly AgentEvent[] = [],
 ): Promise<AgentCore> {
-    const sessionManager = SessionManager.inMemory(options.cwd)
-    restoreHistory(sessionManager, history)
     const {session} = await createAgentSession({
         cwd: options.cwd,
-        sessionManager,
+        settings: createOhMyPiSettings(),
+        sessionManager: createOhMyPiSessionManager(options.cwd, history),
         enableMCP: false,
         skills: await loadConfiguredSkills(options.cwd, options.setting.skillsPath),
     })
