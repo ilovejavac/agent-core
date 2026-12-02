@@ -20,7 +20,7 @@ export async function CreateOhMyPiAgent(
         settings: createOhMyPiSettings(),
         sessionManager: createOhMyPiSessionManager(options.cwd, history),
         enableMCP: false,
-        skills: await loadConfiguredSkills(options.cwd, options.setting.skillsPath),
+        skills: await loadConfiguredSkills(options.cwd, options.setting.skill),
     })
     try {
         await applyTurnConfig(session, options.setting)

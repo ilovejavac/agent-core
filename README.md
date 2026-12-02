@@ -30,7 +30,20 @@ Set `Submission.options.setting.mcpJsonPath` to load a JSON file with an `mcpSer
 
 ## Session Skills
 
-Set `Submission.options.setting.skillsPath` to a trusted directory, for example `config/skills`. When a session starts, OMP loads skills from its immediate subdirectories (`config/skills/review/SKILL.md`, `config/skills/test/SKILL.md`, etc.). Each `SKILL.md` needs a frontmatter `description`. Relative paths resolve against `Submission.options.cwd`; absolute paths also work. An omitted or empty `skillsPath` loads no skills. The adapter does not add globally or automatically discovered project skills. This session setting is independent of `UserInput.skills`.
+Configure session skills with `Submission.options.setting.skill`, for example:
+
+```ts
+skill: {
+    skillsPath: "config/skills",
+    allowSkills: ["review", {"skill-a": "latest"}],
+}
+```
+
+`skillsPath` is optional and resolves relative paths against `Submission.options.cwd`; absolute paths also work. If `skill` or `skillsPath` is omitted, no skills load. When `allowSkills` is omitted, it defaults to `"*"`: all flat skills and the latest version from each version group load. `allowSkills` accepts a selector string, an array of strings and/or objects, or an object mapping patterns to versions. A string uses `pattern[:version]`; an object uses the pattern as its key and version as its value. An omitted version, an empty version, or `latest` selects the highest version. An explicit version selects only that version. Empty arrays and objects select no skills.
+
+Patterns match only the immediate directory name under `skillsPath`; frontmatter `name` is still used as the skill's loaded name, but does not participate in selection. `*` is the only wildcard, may appear anywhere in a pattern, and matches zero or more characters; other characters are literal and matching is case-sensitive. This lets the adapter filter unrelated directories before reading their skill files. Flat skills use `<skillsPath>/<name>/SKILL.md`; versioned skills use `<skillsPath>/<group>/<version>/SKILL.md`. Version directories must contain only numeric dot-separated segments such as `01`, `1`, `1.2`, or `1.2.3`. The filename must be exactly `SKILL.md` (uppercase). Versions are compared numerically by dot-separated segment, with missing segments treated as zero; numerically equal directory names use lexical order as a stable tie-breaker. An explicit version reads only its matching directory. `latest` tries version directories from highest to lowest in batches of four, choosing the highest valid skill in the first batch with a valid candidate; it proceeds to older batches only when the current batch has no valid skill. A group with one or more numeric version directories is versioned, so its own flat `SKILL.md` is never loaded; flat skills are loaded only when the group has no numeric version directories.
+
+Each immediate directory activates at most one skill version. If multiple selectors match it, an explicit version outranks `latest`, a non-wildcard pattern outranks a wildcard pattern, and earlier selectors in array/object insertion order win remaining ties. Unmatched skills and selectors are skipped. The adapter does not add globally or automatically discovered project skills. This session setting is independent of `UserInput.skills`.
 
 ## Active Sessions
 

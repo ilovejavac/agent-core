@@ -56,7 +56,10 @@ export type TurnProtocol =
 
 export type TurnConfig = {
     mcpJsonPath?: string
-    skillsPath?: string
+    skill?: {
+        skillsPath?: string
+        allowSkills?: SkillAllowList
+    }
     revision: number
     protocol: TurnProtocol
     baseurl?: string
@@ -66,6 +69,9 @@ export type TurnConfig = {
     maxTokens: number,
     thinkingLevel: 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra',
 }
+
+export type SkillAllowEntry = string | Record<string, string>
+export type SkillAllowList = SkillAllowEntry | SkillAllowEntry[]
 
 export type UserOperation = UserInput | UserInterrupt | UserCompact | UserResume
 
