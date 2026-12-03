@@ -1,9 +1,10 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import {setTimeout as sleep} from "node:timers/promises"
-import {AgentSdk, SessionManager, type AgentEvent, type AgentEventDelivery, type HistoryStore, type PendingMessage, type SubmitRequest, type UserOperation} from "../src/index.ts"
+import {AgentSdk, type AgentEvent, type AgentEventDelivery, type HistoryStore, type PendingMessage, type SubmitRequest, type UserOperation} from "../src/index.ts"
 import {AbstractAgent} from "../src/agent/core.ts"
 import {createMemoryAgentLife, createMemoryPendingStore} from "../src/agent/store.ts"
+import {SessionManager} from "../src/session-manager.ts"
 
 const submission = (operation: UserOperation): SubmitRequest => ({
     session: "test-session",

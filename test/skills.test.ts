@@ -3,7 +3,8 @@ import {mkdir, mkdtemp, rm, writeFile} from "node:fs/promises"
 import {tmpdir} from "node:os"
 import {dirname, join} from "node:path"
 import test from "node:test"
-import {createManagerBuilder, createMemoryAgentLife, createMemoryHistoryStore, createMemoryPendingStore} from "../src/index.ts"
+import {createManagerBuilder} from "../src/index.ts"
+import {createMemoryAgentLife, createMemoryPendingStore} from "../src/agent/store.ts"
 import {loadSkills, renderSkillPrompt} from "../src/agent/skills.ts"
 import type {AgentSkill} from "../src/model.ts"
 
@@ -102,7 +103,11 @@ test("manager exposes the one global asynchronous catalog without a session", as
 test("manager builder chains memory defaults and setters", async () => {
     const manager = createManagerBuilder()
         .life(createMemoryAgentLife())
-        .store(createMemoryHistoryStore())
+        .store({
+            ...createMemoryPendingStore(),
+            async load_history_from_store() { return [] },
+            async append_history_to_store() {},
+        })
         .skill()
         .build()
 

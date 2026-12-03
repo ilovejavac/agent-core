@@ -3,8 +3,7 @@ import {mkdtemp, readFile, rm, writeFile} from "node:fs/promises"
 import {tmpdir} from "node:os"
 import {join} from "node:path"
 import test from "node:test"
-import {createFileBasedHistoryAppendLoader, createMemoryAgentLife, createMemoryHistoryStore} from "../src/agent/store.ts"
-import type {AgentEvent} from "../src/event.ts"
+import {createFileBasedHistoryAppendLoader, createMemoryAgentLife} from "../src/agent/store.ts"
 
 test("file history appends concurrent events in order and repairs an incomplete tail", async t => {
     const directory = await mkdtemp(join(tmpdir(), "agent-core-history-"))
@@ -39,21 +38,4 @@ test("memory agent life only releases the current owner", async () => {
 
     await life.release("session", "current-owner")
     assert.equal(await life.alive("session"), false)
-})
-
-test("memory history keeps sessions independent", async () => {
-    const store = createMemoryHistoryStore()
-    const event: AgentEvent = {
-        type: "run.started", id: "event-1", sessionId: "session",
-        runId: "run", seq: 1, timestamp: 0, payload: null,
-    }
-
-    assert.deepEqual(await store.load_history_from_store("session"), [])
-    await store.append_history_to_store("session", event)
-
-    const history = await store.load_history_from_store("session")
-    assert.deepEqual(history, [event])
-    history.length = 0
-    assert.deepEqual(await store.load_history_from_store("session"), [event])
-    assert.deepEqual(await store.load_history_from_store("other-session"), [])
 })
