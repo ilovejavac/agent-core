@@ -3,6 +3,7 @@ import type {AgentSessionEvent} from "@oh-my-pi/pi-coding-agent/session/agent-se
 import type {SessionEntry} from "@oh-my-pi/pi-coding-agent/session/session-entries"
 import {AgentSdk, type AgentEvent, type AgentEventData, type JsonValue, type MessagePart, type Outcome} from "../../event.ts"
 import {idWorker} from "../../id-worker.ts"
+import {extractInputMarker} from "./input-marker.ts"
 
 type Message = Extract<AgentSessionEvent, {type: "message_end"}>["message"]
 type AssistantMessage = Extract<Message, {role: "assistant"}>
@@ -53,7 +54,11 @@ function messageContent(message: Extract<Message, {role: "user" | "developer" | 
     })
 }
 
-export function toEvents(sessionId: string, captureCompaction?: (rewriteOnly: boolean) => SessionEntry[] | undefined) {
+export function toEvents(
+    sessionId: string,
+    captureCompaction?: (rewriteOnly: boolean) => SessionEntry[] | undefined,
+    originalTexts: Map<string, string> = new Map(),
+) {
     let seq = 0
     let run: Run | undefined
     const compactions = new Map<CompactionTrigger, {id: string; runId?: string; strategy?: string}>()
@@ -211,9 +216,23 @@ export function toEvents(sessionId: string, captureCompaction?: (rewriteOnly: bo
                         }
                     }
                 }
+                const content = messageContent(message)
+                let originalText: string | undefined
+                if (message.role === "user") {
+                    const lastText = content.findLast(part => part.kind === "text")
+                    if (lastText?.kind === "text") {
+                        const marker = extractInputMarker(lastText.text)
+                        if (marker) {
+                            lastText.text = marker.text
+                            originalText = originalTexts.get(marker.id)
+                            originalTexts.delete(marker.id)
+                        }
+                    }
+                }
                 events.push(emit({
                     type: "message.ended", runId, payload: {
-                        messageId, role, content: messageContent(message),
+                        messageId, role, content,
+                        ...(message.role === "user" && originalText !== undefined ? {originalText} : {}),
                         ...(message.role === "assistant" ? {usage: message.usage} : {}),
                     },
                 }, run.turnId))

@@ -5,7 +5,7 @@ export type {AgentEvent} from "./event.ts"
 export type UserInput = {
     kind: "user-input"
 
-    mode: 'steer' | 'followup'
+    mode?: 'steer' | 'followup' | 'aside'
     prompt: string
 
     attachments: {

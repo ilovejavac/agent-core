@@ -15,6 +15,11 @@ type MessageHeader = {
     role: "user" | "assistant" | "system"
 }
 
+type MessageEndedPayload =
+    | {messageId: string; role: "user"; content?: MessagePart[]; originalText?: string}
+    | {messageId: string; role: "assistant"; content?: MessagePart[]; usage?: MessageUsage}
+    | {messageId: string; role: "system"; content?: MessagePart[]}
+
 export type MessageUsage = {
     input: number
     output: number
@@ -56,7 +61,7 @@ type EventFields = {
         kind: "text" | "thinking_summary"
         delta: string
     }>
-    "message.ended": RunEvent<MessageHeader & { usage?: MessageUsage; content?: MessagePart[] }>
+    "message.ended": RunEvent<MessageEndedPayload>
     "tool.call.ready": RunEvent<{ toolCallId: string; messageId: string; toolName: string; args?: JsonValue }>
     "tool.execution.started": RunEvent<{ toolCallId: string; toolName: string }>
     "tool.execution.updated": RunEvent<{ toolCallId: string; snapshot: JsonValue }>

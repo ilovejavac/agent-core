@@ -22,6 +22,8 @@ test("Pi message completions expose usage for assistant messages", () => {
 
     assert.ok(user?.type === "message.ended")
     assert.ok(assistant?.type === "message.ended")
+    assert.equal(user.payload.role, "user")
+    assert.equal(assistant.payload.role, "assistant")
     assert.equal("sdk" in user, false)
     assert.equal("sdk" in assistant, false)
     assert.equal("usage" in user.payload, false)

@@ -5,6 +5,7 @@ import {getLatestCompactionEntry, getOpenAiRemoteCompactionPayload} from "@oh-my
 import type {SessionEntry} from "@oh-my-pi/pi-coding-agent/session/session-entries"
 import type {SessionManager} from "@oh-my-pi/pi-coding-agent/session/session-manager"
 import {AgentSdk, type AgentEvent, type JsonValue, type Outcome} from "../../event.ts"
+import {stripInputMarker} from "./input-marker.ts"
 
 type ToolResultEvent = Extract<AgentEvent, {type: "tool.execution.ended"}>
 type ToolReady = Extract<AgentEvent, {type: "tool.call.ready"}>["payload"]
@@ -92,7 +93,19 @@ export function captureCompaction(sessionManager: SessionManager, rewriteOnly = 
         }
         parentId = id
     }
-    return structuredClone(entries)
+    return structuredClone(entries).map(entry => {
+        if (entry.type !== "message" || entry.message.role !== "user") return entry
+        const {message} = entry
+        return {
+            ...entry,
+            message: {
+                ...message,
+                content: typeof message.content === "string"
+                    ? stripInputMarker(message.content)
+                    : message.content.map(part => part.type === "text" ? {...part, text: stripInputMarker(part.text)} : part),
+            },
+        }
+    })
 }
 
 function compactionEntries(event: {type: string; sdk?: AgentSdk; payload: unknown}): SessionEntry[] | undefined {

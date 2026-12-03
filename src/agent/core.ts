@@ -38,7 +38,9 @@ export abstract class AbstractAgent implements AgentCore {
 
     async handleInput(input: UserOperation, _options: AgentOptions): Promise<void> {
         if (input.kind === "user-input") {
-            await this.sendUserInput(renderSkillPrompt(input.prompt, this.skills), input.mode)
+            const originalText = input.prompt
+            const renderedText = renderSkillPrompt(originalText, this.skills)
+            await this.sendUserInput(renderedText, originalText, input?.mode ?? "aside")
             return
         }
         await this.handleControlInput(input)
@@ -75,7 +77,9 @@ export abstract class AbstractAgent implements AgentCore {
 
     abstract subscribe(listener: (event: AgentEvent) => void): () => void
 
-    protected abstract sendUserInput(text: string, mode: "steer" | "followup"): Promise<void>
+    protected abstract sendUserInput(
+        text: string, originalText: string, mode: "steer" | "followup" | "aside",
+    ): Promise<void>
 
     protected abstract handleControlInput(input: Exclude<UserOperation, UserInput>): Promise<void>
 
