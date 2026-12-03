@@ -14,11 +14,11 @@ Live `message.ended` carries the complete message content, `messageId`, and `rol
 
 `AgentEventListener` delivers complete messages, tool calls, progress, results, and lifecycle status through the listener's send queue.
 
-Create the manager with `createManager(store, life)` and bind one listener per session with `manager.bindListener(sessionId, listener)`. A duplicate bind leaves the current listener active and returns a no-op cleanup function. Call the returned function when the connection closes. The binding lasts until explicitly removed, including across submissions and session restarts. In a multi-Pod deployment, bind on the manager running the session or forward events from that Pod through the application.
+Create the manager with `createManagerBuilder().life(life).store(store).build()` and bind one listener per session with `manager.bindListener(sessionId, listener)`. A duplicate bind leaves the current listener active and returns a no-op cleanup function. Call the returned function when the connection closes. The binding lasts until explicitly removed, including across submissions and session restarts. In a multi-Pod deployment, bind on the manager running the session or forward events from that Pod through the application.
 
 History stores receive the original non-delta events. The payload of `context.compaction.result` carries `sdk` (`AgentSdk.OhMyPi` serializes as `"oh-my-pi"`), a summary when available, and opaque JSON `entries` for restoration. This event is stored without being delivered to listeners; omit it when serving history for frontend playback. Listeners receive `context.compaction.started` and `context.compaction.ended` to display compaction status. Live delivery proceeds independently of history writes. The listener's `seq` orders live delivery within each binding and running session.
 
-When `createManager` opens a session, it restores the latest compatible compaction snapshot and replays later message and tool events from the same session in append order. Oh My Pi reads `payload.sdk` and falls back to the legacy top-level `sdk`. It accepts `"oh-my-pi"` snapshots and legacy snapshots without `sdk`. It skips snapshots from other SDKs. Without a compatible snapshot, it reconstructs messages and tool results from the entire stored stream. A compaction snapshot contains retained entries, the summary when present, and any provider-native compaction data.
+When the manager opens a session, it restores the latest compatible compaction snapshot and replays later message and tool events from the same session in append order. Oh My Pi reads `payload.sdk` and falls back to the legacy top-level `sdk`. It accepts `"oh-my-pi"` snapshots and legacy snapshots without `sdk`. It skips snapshots from other SDKs. Without a compatible snapshot, it reconstructs messages and tool results from the entire stored stream. A compaction snapshot contains retained entries, the summary when present, and any provider-native compaction data.
 
 ## Compaction Configuration
 
@@ -26,24 +26,30 @@ The Oh My Pi adapter configures automatic compaction in `src/agent/oh-my-pi/sett
 
 ## Custom MCP Configuration
 
-Set `Submission.options.setting.mcpJsonPath` to load a JSON file with an `mcpServers` object when the agent session starts. Absolute paths are used directly; relative paths such as `config/mcp.json` are resolved against `Submission.options.cwd`. If the path is omitted or empty, no MCP config is loaded. Only use a trusted config file: it can start local processes.
+Set `SubmitRequest.options.mcpJsonPath` to load a JSON file with an `mcpServers` object when the agent session starts. Absolute paths are used directly; relative paths such as `config/mcp.json` are resolved against `SubmitRequest.options.cwd`. If the path is omitted or empty, no MCP config is loaded. Only use a trusted config file: it can start local processes.
+
+`TurnConfig` contains serializable model settings. Pass the API key separately as `SubmitRequest.credentials.apiKey`; `SessionManager` removes credentials before writing the resulting `Submission` to `HistoryStore`.
 
 ## Session Skills
 
-Configure session skills with `Submission.options.setting.skill`, for example:
+Create a manager with the chainable builder. Unset parts default to the in-memory implementations:
 
 ```ts
-skill: {
-    skillsPath: "config/skills",
-    allowSkills: ["review", {"skill-a": "latest"}],
-}
+const manager = createManagerBuilder()
+    .life(life)
+    .store(store)
+    .skill({
+        skillsPath: "/absolute/path/to/skills",
+        allowSkills: ["review", {"skill-a": "latest"}],
+    })
+    .build()
 ```
 
-`skillsPath` is optional and resolves relative paths against `Submission.options.cwd`; absolute paths also work. If `skill` or `skillsPath` is omitted, no skills load. When `allowSkills` is omitted, it defaults to `"*"`: all flat skills and the latest version from each version group load. `allowSkills` accepts a selector string, an array of strings and/or objects, or an object mapping patterns to versions. A string uses `pattern[:version]`; an object uses the pattern as its key and version as its value. An omitted version, an empty version, or `latest` selects the highest version. An explicit version selects only that version. Empty arrays and objects select no skills.
+`skillsPath` must be an absolute readable directory. If `skill` is omitted, the catalog is empty. `manager.getSkills()` and `manager.getSkill(name, path)` expose the same catalog without requiring a session. When `allowSkills` is omitted, it defaults to `"*"`: all flat skills and the latest version from each version group load. `allowSkills` accepts a selector string, an array of strings and/or objects, or an object mapping patterns to versions. A string uses `pattern[:version]`; an object uses the pattern as its key and version as its value. An omitted version, an empty version, or `latest` selects the highest version. An explicit version selects only that version. Empty arrays and objects select no skills.
 
-Patterns match only the immediate directory name under `skillsPath`; frontmatter `name` is still used as the skill's loaded name, but does not participate in selection. `*` is the only wildcard, may appear anywhere in a pattern, and matches zero or more characters; other characters are literal and matching is case-sensitive. This lets the adapter filter unrelated directories before reading their skill files. Flat skills use `<skillsPath>/<name>/SKILL.md`; versioned skills use `<skillsPath>/<group>/<version>/SKILL.md`. Version directories must contain only numeric dot-separated segments such as `01`, `1`, `1.2`, or `1.2.3`. The filename must be exactly `SKILL.md` (uppercase). Versions are compared numerically by dot-separated segment, with missing segments treated as zero; numerically equal directory names use lexical order as a stable tie-breaker. An explicit version reads only its matching directory. `latest` tries version directories from highest to lowest in batches of four, choosing the highest valid skill in the first batch with a valid candidate; it proceeds to older batches only when the current batch has no valid skill. A group with one or more numeric version directories is versioned, so its own flat `SKILL.md` is never loaded; flat skills are loaded only when the group has no numeric version directories.
+Patterns match only the immediate directory name under `skillsPath`; frontmatter `name` is still used as the skill's loaded name, but does not participate in selection. `*` is the only wildcard, may appear anywhere in a pattern, and matches zero or more characters; other characters are literal and matching is case-sensitive. This lets the catalog loader filter unrelated directories before reading their skill files. Flat skills use `<skillsPath>/<name>/SKILL.md`; versioned skills use `<skillsPath>/<group>/<version>/SKILL.md`. Version directories must contain only numeric dot-separated segments such as `01`, `1`, `1.2`, or `1.2.3`. The filename must be exactly `SKILL.md` (uppercase). Versions are compared numerically by dot-separated segment, with missing segments treated as zero; numerically equal directory names use lexical order as a stable tie-breaker. An explicit version reads only its matching directory. `latest` tries version directories from highest to lowest in batches of four, choosing the highest valid skill in the first batch with a valid candidate; it proceeds to older batches only when the current batch has no valid skill. A group with one or more numeric version directories is versioned, so its own flat `SKILL.md` is never loaded; flat skills are loaded only when the group has no numeric version directories.
 
-Each immediate directory activates at most one skill version. If multiple selectors match it, an explicit version outranks `latest`, a non-wildcard pattern outranks a wildcard pattern, and earlier selectors in array/object insertion order win remaining ties. Unmatched skills and selectors are skipped. The adapter does not add globally or automatically discovered project skills. This session setting is independent of `UserInput.skills`.
+Each immediate directory activates at most one skill version. If multiple selectors match it, an explicit version outranks `latest`, a non-wildcard pattern outranks a wildcard pattern, and earlier selectors in array/object insertion order win remaining ties. Unmatched skills and selectors are skipped. To invoke a loaded skill, include its exact `[$name](absolute-SKILL.md-path)` mention in the prompt. Matching skills are added before the original prompt as numbered `<skill>` elements inside `<skills>`; the original prompt follows in `<user_request>`. Unknown mentions remain unchanged and are ignored.
 
 ## Active Sessions
 

@@ -156,6 +156,23 @@ export function createMemoryAgentLife(): AgentLife {
     }
 }
 
+export function createMemoryHistoryStore(): HistoryStore {
+    const histories = new Map<string, AgentEvent[]>()
+    const pending = createMemoryPendingStore()
+
+    return {
+        ...pending,
+        async load_history_from_store(id: string): Promise<Array<AgentEvent>> {
+            return [...(histories.get(id) ?? [])]
+        },
+        async append_history_to_store(id: string, event: AgentEvent): Promise<void> {
+            const events = histories.get(id) ?? []
+            events.push(event)
+            histories.set(id, events)
+        },
+    }
+}
+
 export function createMemoryPendingStore(): Pick<
     HistoryStore,
     | "submit_pending_messages"

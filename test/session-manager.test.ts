@@ -1,19 +1,20 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import {setTimeout as sleep} from "node:timers/promises"
-import {AgentSdk, SessionManager, type AgentEvent, type AgentEventDelivery, type HistoryStore, type PendingMessage, type Submission, type UserOperation} from "../src/index.ts"
+import {AgentSdk, SessionManager, type AgentEvent, type AgentEventDelivery, type HistoryStore, type PendingMessage, type SubmitRequest, type UserOperation} from "../src/index.ts"
 import {AbstractAgent} from "../src/agent/core.ts"
 import {createMemoryAgentLife, createMemoryPendingStore} from "../src/agent/store.ts"
 
-const submission = (operation: UserOperation): Submission => ({
+const submission = (operation: UserOperation): SubmitRequest => ({
     session: "test-session",
     options: {
         cwd: ".",
         setting: {
-            revision: 1, protocol: "openai-responses", model: "test", apiKey: "",
+            revision: 1, protocol: "openai-responses", model: "test",
             contextWindow: 100, maxTokens: 100, thinkingLevel: "none",
         },
     },
+    credentials: {apiKey: ""},
     operation,
 })
 
@@ -22,6 +23,7 @@ test("another Pod can interrupt a running session during remote close and wait f
     let wakeConsumer: (() => void) | undefined
     let waitingReads = 0
     let immediateReads = 0
+    const storedSubmissions: PendingMessage[] = []
     const consumerWaiting = Promise.withResolvers<void>()
     const closingConsumerWaiting = Promise.withResolvers<void>()
     const history: string[] = []
@@ -42,6 +44,7 @@ test("another Pod can interrupt a running session during remote close and wait f
                 await replies.submit_pending_messages(message)
                 return
             }
+            storedSubmissions.push(structuredClone(message))
             pending.push(message)
             wakeConsumer?.()
         },
@@ -78,6 +81,10 @@ test("another Pod can interrupt a running session during remote close and wait f
     class TestAgent extends AbstractAgent {
         constructor(id: string) { super(id) }
 
+        protected override async sendUserInput() {}
+
+        protected override async handleControlInput() {}
+
         private emitRunEnd(status: "succeeded" | "cancelled" | "unknown") {
             listener?.({
                 type: "run.ended", id: String(++seq), sessionId: this.id,
@@ -109,8 +116,10 @@ test("another Pod can interrupt a running session during remote close and wait f
     }
 
     const life = createMemoryAgentLife()
-    const owner = new SessionManager(store, life, async id => {
+    let receivedApiKey = ""
+    const owner = new SessionManager(store, life, async (id, _options, _skills, credentials) => {
         creations++
+        receivedApiKey = credentials.apiKey
         return new TestAgent(id)
     })
     const otherPod = new SessionManager(store, life, async () => {
@@ -120,8 +129,9 @@ test("another Pod can interrupt a running session during remote close and wait f
     try {
         const input = submission({
             kind: "user-input", mode: "steer", prompt: "hello",
-            skills: [], attachments: [], mentions: [],
+            attachments: [], mentions: [],
         })
+        input.credentials.apiKey = "sk-runtime-only"
         await Promise.all([owner.submit(input), owner.submit(submission({kind: "user-resume"}))])
         await inputStarted.promise
         await consumerWaiting.promise
@@ -138,6 +148,8 @@ test("another Pod can interrupt a running session during remote close and wait f
         await closing
 
         assert.equal(creations, 1)
+        assert.equal(receivedApiKey, "sk-runtime-only")
+        assert.doesNotMatch(JSON.stringify(storedSubmissions), /sk-runtime-only/)
         assert.equal(immediateReads, 1)
         assert.deepEqual(history, ["cancelled", "succeeded", "unknown"])
         assert.deepEqual(await otherPod.getActiveSessions(), [])
@@ -191,6 +203,10 @@ test("a close queued during disposal cannot close the replacement session", {tim
     }
     class TestAgent extends AbstractAgent {
         constructor(id: string) { super(id) }
+
+        protected override async sendUserInput() {}
+
+        protected override async handleControlInput() {}
 
         override async handleInput() {}
 
@@ -297,6 +313,10 @@ test("stores compaction results while delivering only compaction status and comp
 
         constructor(id: string) { super(id) }
 
+        protected override async sendUserInput() {}
+
+        protected override async handleControlInput() {}
+
         override subscribe(listener: (event: AgentEvent) => void): () => void {
             this.listener = listener
             return () => { this.listener = undefined }
@@ -373,6 +393,10 @@ test("keeps one listener per session across submissions and allows explicit rebi
         private seq = 0
 
         constructor(id: string) { super(id) }
+
+        protected override async sendUserInput() {}
+
+        protected override async handleControlInput() {}
 
         override subscribe(listener: (event: AgentEvent) => void): () => void {
             this.listener = listener

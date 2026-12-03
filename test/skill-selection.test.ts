@@ -1,10 +1,18 @@
 import assert from "node:assert/strict"
 import {mkdir, mkdtemp, rm, writeFile} from "node:fs/promises"
 import {tmpdir} from "node:os"
-import {basename, dirname, join} from "node:path"
+import {basename, dirname, isAbsolute, join, resolve} from "node:path"
 import test from "node:test"
-import type {SkillAllowList, TurnConfig} from "../src/model.ts"
-import {loadConfiguredSkills} from "../src/agent/oh-my-pi/skills.ts"
+import type {SkillAllowList} from "../src/model.ts"
+import {loadSkills} from "../src/agent/skills.ts"
+
+type SkillSetting = {skillsPath?: string; allowSkills?: SkillAllowList}
+
+async function loadConfiguredSkills(cwd: string, setting?: SkillSetting) {
+    if (!setting?.skillsPath) return []
+    const skillsPath = isAbsolute(setting.skillsPath) ? setting.skillsPath : resolve(cwd, setting.skillsPath)
+    return (await loadSkills({skillsPath, allowSkills: setting.allowSkills})).skills
+}
 
 async function createRoot(): Promise<string> {
     const cwd = await mkdtemp(join(tmpdir(), "agent-core-skills-"))
@@ -19,7 +27,7 @@ async function addSkill(root: string, relativePath: string, name: string): Promi
 }
 
 function selectedVersions(skills: Awaited<ReturnType<typeof loadConfiguredSkills>>): string[] {
-    return skills.map(skill => basename(dirname(skill.filePath)))
+    return skills.map(skill => basename(dirname(skill.path)))
 }
 
 test("missing skill config returns no skills and ignores the legacy top-level field", async () => {
@@ -28,8 +36,6 @@ test("missing skill config returns no skills and ignores the legacy top-level fi
         await addSkill(cwd, "selected/review/SKILL.md", "review")
         assert.deepEqual(await loadConfiguredSkills(cwd), [])
 
-        const legacySetting = {skillsPath: "selected"} as unknown as TurnConfig
-        assert.deepEqual(await loadConfiguredSkills(cwd, legacySetting.skill), [])
         assert.deepEqual(await loadConfiguredSkills(cwd, {skillsPath: ""}), [])
     } finally {
         await rm(cwd, {recursive: true, force: true})
@@ -44,6 +50,29 @@ test("absolute skillsPath works independently of cwd", async () => {
             skillsPath: join(cwd, "selected"),
         })
         assert.deepEqual(skills.map(skill => skill.name), ["review"])
+    } finally {
+        await rm(cwd, {recursive: true, force: true})
+    }
+})
+
+test("missing skillsPath directory throws", async () => {
+    const cwd = await createRoot()
+    try {
+        await assert.rejects(loadConfiguredSkills(cwd, {skillsPath: "missing"}), /ENOENT/)
+        await assert.rejects(loadConfiguredSkills(cwd, {skillsPath: join(cwd, "missing")}), /ENOENT/)
+    } finally {
+        await rm(cwd, {recursive: true, force: true})
+    }
+})
+
+test("skillsPath must be a directory when it exists", async () => {
+    const cwd = await createRoot()
+    try {
+        await writeFile(join(cwd, "selected-file"), "")
+        await assert.rejects(
+            loadConfiguredSkills(cwd, {skillsPath: "selected-file"}),
+            /Expected a skills directory/,
+        )
     } finally {
         await rm(cwd, {recursive: true, force: true})
     }
@@ -286,11 +315,11 @@ test("unmatched malformed skill directories do not affect selected versions", as
     try {
         await addSkill(cwd, "selected/skill-a/01/SKILL.md", "skill-a")
         await mkdir(join(cwd, "selected/skill-a/02"), {recursive: true})
-        await writeFile(join(cwd, "selected/skill-a/02/SKILL.md"), "---\nname: bad/name\ndescription: bad\n---\nBad")
+        await writeFile(join(cwd, "selected/skill-a/02/SKILL.md"), "---\nname: bad-name\n---\nBad")
         await mkdir(join(cwd, "selected/skill-a/beta"), {recursive: true})
-        await writeFile(join(cwd, "selected/skill-a/beta/SKILL.md"), "---\nname: bad/name\ndescription: bad\n---\nBad")
+        await writeFile(join(cwd, "selected/skill-a/beta/SKILL.md"), "---\nname: bad-name\n---\nBad")
         await mkdir(join(cwd, "selected/bad"), {recursive: true})
-        await writeFile(join(cwd, "selected/bad/SKILL.md"), "---\nname: bad/name\ndescription: bad\n---\nBad")
+        await writeFile(join(cwd, "selected/bad/SKILL.md"), "---\nname: bad-name\n---\nBad")
 
         const skills = await loadConfiguredSkills(cwd, {skillsPath: "selected", allowSkills: "skill-a:01"})
         assert.deepEqual(skills.map(skill => skill.name), ["skill-a"])
@@ -306,11 +335,11 @@ test("malformed selected versions are skipped without blocking other skills", as
         await addSkill(cwd, "selected/skill-a/01/SKILL.md", "skill-a")
         await addSkill(cwd, "selected/review/SKILL.md", "review")
         await mkdir(join(cwd, "selected/skill-a/01/support"), {recursive: true})
-        await writeFile(join(cwd, "selected/skill-a/01/support/SKILL.md"), "---\nname: bad/nested\ndescription: bad\n---\nBad")
+        await writeFile(join(cwd, "selected/skill-a/01/support/SKILL.md"), "---\nname: bad-nested\n---\nBad")
         await mkdir(join(cwd, "selected/skill-a/02"), {recursive: true})
-        await writeFile(join(cwd, "selected/skill-a/02/SKILL.md"), "---\nname: bad/version\ndescription: bad\n---\nBad")
+        await writeFile(join(cwd, "selected/skill-a/02/SKILL.md"), "---\nname: bad-version\n---\nBad")
         await mkdir(join(cwd, "selected/bad"), {recursive: true})
-        await writeFile(join(cwd, "selected/bad/SKILL.md"), "---\nname: bad/flat\ndescription: bad\n---\nBad")
+        await writeFile(join(cwd, "selected/bad/SKILL.md"), "---\nname: bad-flat\n---\nBad")
 
         const explicitValid = await loadConfiguredSkills(cwd, {
             skillsPath: "selected",
@@ -347,7 +376,7 @@ test("latest continues to older batches when every newer version is invalid", as
         for (const version of ["02", "03", "04", "05"]) {
             await mkdir(join(cwd, `selected/skill-a/${version}`), {recursive: true})
             await writeFile(join(cwd, `selected/skill-a/${version}/SKILL.md`),
-                `---\nname: invalid/${version}\ndescription: invalid\n---\nInvalid`)
+                `---\nname: invalid-${version}\n---\nInvalid`)
         }
 
         const skills = await loadConfiguredSkills(cwd, {
@@ -368,7 +397,7 @@ test("versioned skills never fall back to a flat SKILL.md", async () => {
         for (const version of ["01", "02"]) {
             await mkdir(join(cwd, `selected/skill-a/${version}`), {recursive: true})
             await writeFile(join(cwd, `selected/skill-a/${version}/SKILL.md`),
-                `---\nname: invalid/${version}\ndescription: invalid\n---\nInvalid`)
+                `---\nname: invalid-${version}\n---\nInvalid`)
         }
         await addSkill(cwd, "selected/skill-b/SKILL.md", "flat-skill-b")
         await addSkill(cwd, "selected/skill-b/01/SKILL.md", "versioned-skill-b")

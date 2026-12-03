@@ -2,30 +2,31 @@ import type {MCPManager} from "@oh-my-pi/pi-coding-agent/mcp/manager"
 import type {AgentSession} from "@oh-my-pi/pi-coding-agent/session/agent-session"
 import {USER_INTERRUPT_LABEL} from "@oh-my-pi/pi-coding-agent/session/messages"
 import {createAgentSession} from "@oh-my-pi/pi-coding-agent/sdk"
-import type {AgentEvent, AgentOptions, UserOperation} from "../../model.ts"
+import type {AgentEvent, AgentOptions, AgentSkill, TurnCredentials, UserInput, UserOperation} from "../../model.ts"
 import {AbstractAgent, type AgentCore} from "../core.ts"
-import {applyTurnConfig} from "./config.ts";
+import {applyTurnConfig} from "./config.ts"
 import {toEvents} from "./events.ts"
 import {captureCompaction} from "./history.ts"
 import {applyMcpConfig} from "./mcp.ts"
 import {createOhMyPiSessionManager} from "./session.ts"
 import {createOhMyPiSettings} from "./settings.ts"
-import {loadConfiguredSkills} from "./skills.ts"
+import {toOhMyPiSkill} from "./skill.ts"
 
 export async function CreateOhMyPiAgent(
-    id: string, options: AgentOptions, history: readonly AgentEvent[] = [],
+    id: string, options: AgentOptions, skills: readonly AgentSkill[], credentials: TurnCredentials,
+    history: readonly AgentEvent[] = [],
 ): Promise<AgentCore> {
     const {session} = await createAgentSession({
         cwd: options.cwd,
         settings: createOhMyPiSettings(),
         sessionManager: createOhMyPiSessionManager(options.cwd, history),
         enableMCP: false,
-        skills: await loadConfiguredSkills(options.cwd, options.setting.skill),
+        skills: skills.map(toOhMyPiSkill),
     })
     try {
-        await applyTurnConfig(session, options.setting)
-        const {mcpManager} = await applyMcpConfig(session, options.setting.mcpJsonPath ?? "")
-        return new OhMyPiAgent(id, session, mcpManager)
+        await applyTurnConfig(session, options.setting, credentials)
+        const {mcpManager} = await applyMcpConfig(session, options.mcpJsonPath ?? "")
+        return new OhMyPiAgent(id, session, mcpManager, skills)
     } catch (error) {
         await session.dispose().catch(() => undefined)
         throw error
@@ -37,8 +38,13 @@ class OhMyPiAgent extends AbstractAgent {
     private readonly listeners = new Set<(event: AgentEvent) => void>()
     private unsubscribeCore?: () => void
 
-    constructor(id: string, private readonly core: AgentSession, private readonly mcpManager?: MCPManager) {
-        super(id)
+    constructor(
+        id: string,
+        private readonly core: AgentSession,
+        private readonly mcpManager: MCPManager | undefined,
+        skills: readonly AgentSkill[],
+    ) {
+        super(id, skills)
         this.events = toEvents(id, rewriteOnly => captureCompaction(core.sessionManager, rewriteOnly))
     }
 
@@ -70,15 +76,15 @@ class OhMyPiAgent extends AbstractAgent {
         }
     }
 
-    override async handleInput(input: UserOperation): Promise<void> {
-        switch (input.kind) {
-            case "user-input":
-                await this.core.prompt(input.prompt, {
-                    streamingBehavior: input.mode === "followup" ? "followUp" : "steer",
-                    throwOnDrop: true,
-                })
-                return
+    protected override async sendUserInput(text: string, mode: "steer" | "followup"): Promise<void> {
+        await this.core.prompt(text, {
+            streamingBehavior: mode === "followup" ? "followUp" : "steer",
+            throwOnDrop: true,
+        })
+    }
 
+    protected override async handleControlInput(input: Exclude<UserOperation, UserInput>): Promise<void> {
+        switch (input.kind) {
             case "user-interrupt":
                 await this.core.abort({reason: USER_INTERRUPT_LABEL})
                 return

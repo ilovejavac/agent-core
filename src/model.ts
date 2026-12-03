@@ -8,15 +8,11 @@ export type UserInput = {
     mode: 'steer' | 'followup'
     prompt: string
 
-    skills: {
-      name: string
-      path: string
-    }[]
-
     attachments: {
         index: number,
         path: string,
-        detail: string
+        detail: string,
+        mime: string
     }[]
 
     mentions: {
@@ -44,6 +40,7 @@ export type UserSettingOverride = {
 
 export type AgentOptions = {
     cwd: string,
+    mcpJsonPath?: string
     setting: TurnConfig
 }
 
@@ -55,23 +52,38 @@ export type TurnProtocol =
     | 'azure-openai-responses'
 
 export type TurnConfig = {
-    mcpJsonPath?: string
-    skill?: {
-        skillsPath?: string
-        allowSkills?: SkillAllowList
-    }
     revision: number
     protocol: TurnProtocol
     baseurl?: string
     model: string
-    apiKey: string
     contextWindow: number,
     maxTokens: number,
     thinkingLevel: 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra',
 }
 
+export type TurnCredentials = {
+    apiKey: string
+}
+
 export type SkillAllowEntry = string | Record<string, string>
 export type SkillAllowList = SkillAllowEntry | SkillAllowEntry[]
+
+export type AgentSkill = {
+    name: string
+    description: string
+    path: string
+    content: string
+}
+
+export type SkillWarning = {
+    path: string
+    message: string
+}
+
+export type SkillCatalog = {
+    skills: readonly AgentSkill[]
+    warnings: readonly SkillWarning[]
+}
 
 export type UserOperation = UserInput | UserInterrupt | UserCompact | UserResume
 
@@ -79,6 +91,10 @@ export type Submission = {
     session: string,
     options: AgentOptions,
     operation: UserOperation
+}
+
+export type SubmitRequest = Submission & {
+    credentials: TurnCredentials
 }
 
 export interface AgentEventListener {

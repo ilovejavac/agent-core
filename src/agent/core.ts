@@ -1,8 +1,13 @@
-import type {AgentOptions, UserOperation} from "../model.ts"
+import type {AgentOptions, AgentSkill, UserInput, UserOperation} from "../model.ts"
 import type {AgentEvent} from "../event.ts";
+import {createSkillIndex, renderSkillPrompt, skillIndexKey} from "./skills.ts"
 
 export interface AgentCore {
     handleInput(input: UserOperation, options: AgentOptions): Promise<void>
+
+    getSkills(): Promise<readonly AgentSkill[]>
+
+    getSkill(name: string, path: string): Promise<AgentSkill | undefined>
 
     waitForEnd(): Promise<void>
 
@@ -17,8 +22,26 @@ export abstract class AbstractAgent implements AgentCore {
     private heartbeat?: ReturnType<typeof setInterval>
     private reporting?: Promise<void>
     private disposal?: Promise<void>
+    private readonly skillIndex: ReadonlyMap<string, AgentSkill>
 
-    protected constructor(protected readonly id: string) {
+    protected constructor(protected readonly id: string, private readonly skills: readonly AgentSkill[] = []) {
+        this.skillIndex = createSkillIndex(skills)
+    }
+
+    async getSkills(): Promise<readonly AgentSkill[]> {
+        return this.skills
+    }
+
+    async getSkill(name: string, path: string): Promise<AgentSkill | undefined> {
+        return this.skillIndex.get(skillIndexKey(name, path))
+    }
+
+    async handleInput(input: UserOperation, _options: AgentOptions): Promise<void> {
+        if (input.kind === "user-input") {
+            await this.sendUserInput(renderSkillPrompt(input.prompt, this.skills), input.mode)
+            return
+        }
+        await this.handleControlInput(input)
     }
 
     startHeartbeat(report: () => Promise<void>): void {
@@ -48,11 +71,13 @@ export abstract class AbstractAgent implements AgentCore {
         await this.doDispose()
     }
 
-    abstract handleInput(input: UserOperation, options: AgentOptions): Promise<void>
-
     abstract waitForEnd(): Promise<void>
 
     abstract subscribe(listener: (event: AgentEvent) => void): () => void
+
+    protected abstract sendUserInput(text: string, mode: "steer" | "followup"): Promise<void>
+
+    protected abstract handleControlInput(input: Exclude<UserOperation, UserInput>): Promise<void>
 
     protected abstract doDispose(): Promise<void>
 }

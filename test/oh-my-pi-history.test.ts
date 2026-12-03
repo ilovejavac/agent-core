@@ -42,9 +42,9 @@ test("a fresh Pi session resumes from stored messages and paired tool results", 
     const {session} = await createAgentSession({cwd: process.cwd(), sessionManager})
     try {
         await applyTurnConfig(session, {
-            revision: 1, protocol: "openai-responses", model: "gpt-5", apiKey: "sk-test",
+            revision: 1, protocol: "openai-responses", model: "gpt-5",
             contextWindow: 200_000, maxTokens: 32_000, thinkingLevel: "none",
-        })
+        }, {apiKey: "sk-test"})
         const {messages} = session.agent.state
         const restored = messages.filter(message => message.role === "user" || message.role === "assistant" || message.role === "toolResult")
         assert.deepEqual(restored.map(message => message.role), ["user", "assistant", "toolResult", "toolResult", "toolResult", "assistant"])

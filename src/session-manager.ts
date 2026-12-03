@@ -1,9 +1,18 @@
-import type {ActivitySession, AgentEventListener, AgentLife, AgentOptions, Submission} from "./model.ts"
+import type {
+    ActivitySession,
+    AgentEventListener,
+    AgentLife,
+    AgentOptions,
+    AgentSkill,
+    SkillCatalog,
+    SubmitRequest,
+    TurnCredentials,
+} from "./model.ts"
 import type {AgentEvent} from "./event.ts"
 import type {HistoryStore, PendingMessage, SessionCloseRequest} from "./agent"
 import type {AgentCore} from "./agent/core.ts"
-import {CreateOhMyPiAgent} from "./agent/oh-my-pi";
 import {createAgentEventSmoother} from "./buffer.ts"
+import {createSkillIndex, skillIndexKey} from "./agent/skills.ts"
 
 const closeReplyPrefix = "@agent-core/close/"
 const remoteCloseTimeout = 30_000
@@ -30,12 +39,25 @@ type SessionListener = {
 export class SessionManager {
     private readonly sessions = new Map<string, ManagedSession>()
     private readonly listeners = new Map<string, SessionListener>()
+    private readonly skillIndex: Promise<ReadonlyMap<string, AgentSkill>>
 
     constructor(
         private readonly store: HistoryStore,
         private readonly life: AgentLife,
-        private readonly getCoreAgent: (id: string, options: AgentOptions) => Promise<AgentCore>,
+        private readonly getCoreAgent: (
+            id: string, options: AgentOptions, skills: readonly AgentSkill[], credentials: TurnCredentials,
+        ) => Promise<AgentCore>,
+        private readonly catalogPromise: Promise<SkillCatalog> = Promise.resolve({skills: [], warnings: []}),
     ) {
+        this.skillIndex = catalogPromise.then(catalog => createSkillIndex(catalog.skills))
+    }
+
+    async getSkills(): Promise<readonly AgentSkill[]> {
+        return (await this.catalogPromise).skills
+    }
+
+    async getSkill(name: string, path: string): Promise<AgentSkill | undefined> {
+        return (await this.skillIndex).get(skillIndexKey(name, path))
     }
 
     async getActiveSessions(): Promise<ActivitySession[]> {
@@ -74,7 +96,8 @@ export class SessionManager {
         }
     }
 
-    async submit(submission: Submission): Promise<void> {
+    async submit(request: SubmitRequest): Promise<void> {
+        const {credentials, ...submission} = request
         this.validateSessionId(submission.session)
         await this.store.submit_pending_messages(submission)
 
@@ -86,7 +109,7 @@ export class SessionManager {
                 session = this.sessions.get(id)
                 if (!session) {
                     if (alive) return
-                    session = this.startSession(id, options)
+                    session = this.startSession(id, options, credentials)
                 }
             }
 
@@ -154,11 +177,12 @@ export class SessionManager {
         return false
     }
 
-    private startSession(id: string, options: AgentOptions): ManagedSession {
+    private startSession(id: string, options: AgentOptions, credentials: TurnCredentials): ManagedSession {
         const ownerId = crypto.randomUUID()
         const ready = Promise.resolve().then(async () => {
             await this.life.report(id, ownerId)
-            return this.getCoreAgent(id, options)
+            const skills = (await this.catalogPromise).skills
+            return this.getCoreAgent(id, options, skills, credentials)
         })
         const state: SessionState = {ownerId, closing: false, closeRequests: []}
         const session: ManagedSession = {
@@ -260,14 +284,4 @@ export class SessionManager {
 
         await agent.waitForEnd()
     }
-}
-
-export function createManager(
-    store: HistoryStore,
-    life: AgentLife,
-): SessionManager {
-    return new SessionManager(store, life, async (id, options) => {
-        const history = await store.load_history_from_store(id)
-        return CreateOhMyPiAgent(id, options, history)
-    })
 }

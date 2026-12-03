@@ -1,7 +1,7 @@
 import type {AgentSession} from "@oh-my-pi/pi-coding-agent/session/agent-session"
 import type {ModelRegistry} from "@oh-my-pi/pi-coding-agent/config/model-registry"
 import type {Model} from "@oh-my-pi/pi-ai"
-import type {TurnConfig} from "../../model.ts"
+import type {TurnConfig, TurnCredentials} from "../../model.ts"
 import {GATEWAY_PROVIDER_PREFIX, narrowerLimit, pickCatalogModel, pickTurnModel} from "./model-selection.ts"
 import {thinkingLevels} from "./thinking.ts"
 
@@ -9,11 +9,13 @@ type RuntimeKey = {provider: string, apiKey: string, previous?: string}
 
 const runtimeKeys = new WeakMap<AgentSession, RuntimeKey>()
 
-export async function applyTurnConfig(session: AgentSession, setting: TurnConfig): Promise<void> {
+export async function applyTurnConfig(
+    session: AgentSession, setting: TurnConfig, credentials: TurnCredentials,
+): Promise<void> {
     const registry = session.modelRegistry
     const modelId = setting.model.trim()
     const baseUrl = setting.baseurl?.trim()
-    const apiKey = setting.apiKey?.trim()
+    const apiKey = credentials.apiKey?.trim()
     if (!modelId) throw new Error("模型名不能为空")
     if (baseUrl && (!apiKey || apiKey.startsWith("!"))) {
         throw new Error("自定义网关需要有效的 API Key")

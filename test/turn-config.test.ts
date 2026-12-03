@@ -4,7 +4,15 @@ import {createAgentSession} from "@oh-my-pi/pi-coding-agent/sdk"
 import {SessionManager} from "@oh-my-pi/pi-coding-agent/session/session-manager"
 import type {AgentSession} from "@oh-my-pi/pi-coding-agent/session/agent-session"
 import {createAssistantMessageEventStream, type AssistantMessage} from "@oh-my-pi/pi-ai"
-import {applyTurnConfig} from "../src/agent/oh-my-pi/config.ts";
+import {applyTurnConfig as applyTurnConfigWithCredentials} from "../src/agent/oh-my-pi/config.ts"
+import type {TurnConfig} from "../src/model.ts"
+
+type TestTurnConfig = TurnConfig & {apiKey: string}
+
+function applyTurnConfig(session: AgentSession, setting: TestTurnConfig): Promise<void> {
+    const {apiKey, ...turnConfig} = setting
+    return applyTurnConfigWithCredentials(session, turnConfig, {apiKey})
+}
 
 const base = {
     revision: 1,
