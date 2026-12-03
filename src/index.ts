@@ -1,38 +1,34 @@
 import type {AgentLife, SkillAllowList, SkillCatalog} from './model.ts'
 import type {HistoryStore} from './agent'
+import {createFileBasedHistoryAppendLoader, createMemoryAgentLife, createMemoryPendingStore} from './agent'
 import {CreateOhMyPiAgent} from './agent/oh-my-pi'
 import {loadSkills} from './agent/skills.ts'
-import {createMemoryAgentLife, createMemoryHistoryStore} from './agent'
 import {SessionManager} from './session-manager.ts'
 
 export * from './model'
 export * from './event'
-export {SessionManager}
 export type {HistoryStore, PendingMessage} from './agent/index'
 export {type AgentCore} from './agent/core'
-export {
-    createMemoryAgentLife,
-    createMemoryHistoryStore,
-    createMemoryPendingStore,
-    createFileBasedHistoryAppendLoader,
-} from './agent/store'
 
-export type ManagerOptions = {
+type ManagerOptions = {
     skill?: {
         skillsPath: string
         allowSkills?: SkillAllowList
     }
 }
 
-export class ManagerBuilder {
-    private historyStore: HistoryStore
+class ManagerBuilder {
+    private historyStore?: HistoryStore
     private agentLife: AgentLife
     private managerOptions: ManagerOptions = {}
+    private readonly dir?: string
 
     constructor(
-        historyStore: HistoryStore = createMemoryHistoryStore(),
+        dir?: string,
+        historyStore?: HistoryStore,
         agentLife: AgentLife = createMemoryAgentLife(),
     ) {
+        this.dir = dir
         this.historyStore = historyStore
         this.agentLife = agentLife
     }
@@ -53,11 +49,20 @@ export class ManagerBuilder {
     }
 
     build(): SessionManager {
+        if (!this.historyStore) {
+            if (!this.dir) {
+                throw new Error('A directory is required when no custom HistoryStore is configured')
+            }
+            this.historyStore = {
+                ...createFileBasedHistoryAppendLoader(this.dir),
+                ...createMemoryPendingStore(),
+            }
+        }
         return buildManager(this.historyStore, this.agentLife, this.managerOptions)
     }
 }
 
-export const createManagerBuilder = (): ManagerBuilder => new ManagerBuilder()
+export const createManagerBuilder = (dir?: string): ManagerBuilder => new ManagerBuilder(dir)
 
 function buildManager(store: HistoryStore, life: AgentLife, options?: ManagerOptions): SessionManager {
     const catalogPromise = options?.skill
