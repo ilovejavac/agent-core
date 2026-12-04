@@ -55,24 +55,21 @@ test("absolute skillsPath works independently of cwd", async () => {
     }
 })
 
-test("missing skillsPath directory throws", async () => {
+test("missing skillsPath directory loads no skills", async () => {
     const cwd = await createRoot()
     try {
-        await assert.rejects(loadConfiguredSkills(cwd, {skillsPath: "missing"}), /ENOENT/)
-        await assert.rejects(loadConfiguredSkills(cwd, {skillsPath: join(cwd, "missing")}), /ENOENT/)
+        assert.deepEqual(await loadConfiguredSkills(cwd, {skillsPath: "missing"}), [])
+        assert.deepEqual(await loadConfiguredSkills(cwd, {skillsPath: join(cwd, "missing")}), [])
     } finally {
         await rm(cwd, {recursive: true, force: true})
     }
 })
 
-test("skillsPath must be a directory when it exists", async () => {
+test("skillsPath pointing to a file loads no skills", async () => {
     const cwd = await createRoot()
     try {
         await writeFile(join(cwd, "selected-file"), "")
-        await assert.rejects(
-            loadConfiguredSkills(cwd, {skillsPath: "selected-file"}),
-            /Expected a skills directory/,
-        )
+        assert.deepEqual(await loadConfiguredSkills(cwd, {skillsPath: "selected-file"}), [])
     } finally {
         await rm(cwd, {recursive: true, force: true})
     }

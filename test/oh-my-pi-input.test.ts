@@ -52,7 +52,7 @@ test("agent core passes rendered text and the exact original text for matched an
     await agent.handleInput(userInput(unmatchedPrompt, "followup"), options)
 
     assert.equal(agent.received[0]?.originalText, matchedPrompt)
-    assert.match(agent.received[0]?.renderedText ?? "", /<instructions>\nReview instructions/)
+    assert.match(agent.received[0]?.renderedText ?? "", /# Skills\n\n## 1\. review\n\n- Path: `\/skills\/review\/SKILL\.md`\n\nReview instructions/)
     assert.ok(agent.received[0]?.renderedText.includes(matchedPrompt))
     assert.deepEqual(agent.received[1], {
         renderedText: unmatchedPrompt, originalText: unmatchedPrompt, mode: "followup",
@@ -123,7 +123,7 @@ test("OMP requests bypass local prompt expansion and emit clean correlated input
 
             assert.equal(contexts.length, 2)
             assert.doesNotMatch(contexts.join("\n"), /agent-core-input:/)
-            assert.match(contexts[0] ?? "", /<instructions>\\nReview instructions/)
+            assert.match(contexts[0] ?? "", /# Skills\\n\\n## 1\. review\\n\\n- Path: `\/skills\/review\/SKILL\.md`\\n\\nReview instructions/)
             assert.match(contexts[1] ?? "", /\/local-command \{\{template\}\}/)
             assert.doesNotMatch(contexts[1] ?? "", /TEMPLATE EXPANDED/)
             const userEvents = events.flatMap(event =>
@@ -132,7 +132,7 @@ test("OMP requests bypass local prompt expansion and emit clean correlated input
             assert.deepEqual(userEvents.map(event =>
                 event.type === "message.ended" && event.payload.role === "user" ? event.payload.originalText : undefined),
             [matchedText, localSyntaxText])
-            assert.match(JSON.stringify(userEvents), /<user_request>/)
+            assert.match(JSON.stringify(userEvents), /# User Request/)
             assert.doesNotMatch(JSON.stringify(userEvents), /agent-core-input:/)
         } finally {
             await agent.dispose()

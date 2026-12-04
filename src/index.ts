@@ -12,7 +12,7 @@ export {type AgentCore} from './agent/core'
 
 type ManagerOptions = {
     skill?: {
-        skillsPath: string
+        skillsPath?: string
         allowSkills?: SkillAllowList
     }
 }
@@ -65,12 +65,11 @@ class ManagerBuilder {
 export const createManagerBuilder = (dir?: string): ManagerBuilder => new ManagerBuilder(dir)
 
 function buildManager(store: HistoryStore, life: AgentLife, options?: ManagerOptions): SessionManager {
-    const catalogPromise = options?.skill
-        ? loadSkills(options.skill)
-        : Promise.resolve<SkillCatalog>({skills: [], warnings: []})
-    void catalogPromise.catch(() => undefined)
+    const getCatalog = options?.skill
+        ? () => loadSkills(options.skill!)
+        : async (): Promise<SkillCatalog> => ({skills: [], warnings: []})
     return new SessionManager(store, life, async (id, options, skills, credentials) => {
         const history = await store.load_history_from_store(id)
         return CreateOhMyPiAgent(id, options, skills, credentials, history)
-    }, catalogPromise)
+    }, getCatalog)
 }

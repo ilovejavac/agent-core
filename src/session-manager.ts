@@ -21,7 +21,11 @@ const ownerCheckInterval = 500
 type SessionState = {
     ownerId: string
     closing: boolean
+    stopping: boolean
+    options: AgentOptions
     pendingWait?: AbortController
+    agent?: AgentCore
+    interrupting?: Promise<void>
     closeRequests: SessionCloseRequest[]
 }
 
@@ -39,7 +43,7 @@ type SessionListener = {
 export class SessionManager {
     private readonly sessions = new Map<string, ManagedSession>()
     private readonly listeners = new Map<string, SessionListener>()
-    private readonly skillIndex: Promise<ReadonlyMap<string, AgentSkill>>
+    private readonly getCatalog: () => Promise<SkillCatalog>
 
     constructor(
         private readonly store: HistoryStore,
@@ -47,17 +51,18 @@ export class SessionManager {
         private readonly getCoreAgent: (
             id: string, options: AgentOptions, skills: readonly AgentSkill[], credentials: TurnCredentials,
         ) => Promise<AgentCore>,
-        private readonly catalogPromise: Promise<SkillCatalog> = Promise.resolve({skills: [], warnings: []}),
+        catalog: Promise<SkillCatalog> | (() => Promise<SkillCatalog>) = Promise.resolve({skills: [], warnings: []}),
     ) {
-        this.skillIndex = catalogPromise.then(catalog => createSkillIndex(catalog.skills))
+        this.getCatalog = typeof catalog === "function" ? catalog : () => catalog
     }
 
     async getSkills(): Promise<readonly AgentSkill[]> {
-        return (await this.catalogPromise).skills
+        return (await this.getCatalog()).skills
     }
 
     async getSkill(name: string, path: string): Promise<AgentSkill | undefined> {
-        return (await this.skillIndex).get(skillIndexKey(name, path))
+        const catalog = await this.getCatalog()
+        return createSkillIndex(catalog.skills).get(skillIndexKey(name, path))
     }
 
     async getActiveSessions(): Promise<ActivitySession[]> {
@@ -113,7 +118,7 @@ export class SessionManager {
                 }
             }
 
-            if (!session.state.closing) {
+            if (!session.state.closing && !session.state.stopping) {
                 await session.ready
                 return
             }
@@ -146,6 +151,12 @@ export class SessionManager {
     private beginClose(state: SessionState): void {
         state.closing = true
         state.pendingWait?.abort()
+        const agent = state.agent
+        if (agent && !state.interrupting) {
+            state.interrupting = Promise.resolve()
+                .then(() => agent.handleInput({kind: "user-interrupt"}, state.options))
+                .catch(error => console.error("中断会话失败", error))
+        }
     }
 
     private async closeRemoteSession(id: string, owner: string | true): Promise<void> {
@@ -179,16 +190,19 @@ export class SessionManager {
 
     private startSession(id: string, options: AgentOptions, credentials: TurnCredentials): ManagedSession {
         const ownerId = crypto.randomUUID()
+        const state: SessionState = {ownerId, closing: false, stopping: false, options, closeRequests: []}
         const ready = Promise.resolve().then(async () => {
             await this.life.report(id, ownerId)
-            const skills = (await this.catalogPromise).skills
-            return this.getCoreAgent(id, options, skills, credentials)
+            const skills = (await this.getCatalog()).skills
+            const agent = await this.getCoreAgent(id, options, skills, credentials)
+            state.agent = agent
+            if (state.closing) this.beginClose(state)
+            return agent
         })
-        const state: SessionState = {ownerId, closing: false, closeRequests: []}
         const session: ManagedSession = {
             state,
             ready,
-            done: this.runSession(id, ready, state)
+            done: this.runSession(id, ready, state, options, credentials)
                 .catch(async error => {
                     await this.replyToCloseRequests(state.closeRequests.splice(0), String(error))
                     throw error
@@ -217,24 +231,37 @@ export class SessionManager {
         }))
     }
 
-    private async runSession(id: string, ready: Promise<AgentCore>, state: SessionState): Promise<void> {
-        const agent = await ready
+    private async runSession(id: string, ready: Promise<AgentCore>, state: SessionState, options: AgentOptions, credentials: TurnCredentials): Promise<void> {
+        let agent = await ready
+        while (true) {
+            const hasMore = await this.runAgentLifecycle(id, agent, state)
+            state.agent = undefined
+            if (state.closing || !hasMore) return
+
+            state.stopping = false
+            const skills = (await this.getCatalog()).skills
+            agent = await this.getCoreAgent(id, options, skills, credentials)
+            state.agent = agent
+            if (state.closing) this.beginClose(state)
+        }
+    }
+
+    private async runAgentLifecycle(id: string, agent: AgentCore, state: SessionState): Promise<boolean> {
         let historyWrites = Promise.resolve()
         let unsubscribe: (() => void) | undefined
-
+        unsubscribe = agent.subscribe(event => {
+            if (event.type === "message.delta") return
+            historyWrites = historyWrites.then(() => this.store.append_history_to_store(id, event))
+                .catch(error => console.error("事件写入历史失败", id, event.type, error))
+            if (event.type === "context.compaction.result") return
+            this.listeners.get(id)?.push(event)
+        })
+        agent.startHeartbeat(() => this.life.report(id, state.ownerId))
         try {
-            unsubscribe = agent.subscribe(event => {
-                if (event.type === "message.delta") return
-                historyWrites = historyWrites.then(() => this.store.append_history_to_store(id, event))
-                    .catch(error => console.error("事件写入历史失败", id, event.type, error))
-                if (event.type === "context.compaction.result") return
-                this.listeners.get(id)?.push(event)
-            })
-
-            agent.startHeartbeat(() => this.life.report(id, state.ownerId))
-            await this.consumePending(id, agent, state)
+            return await this.runAgent(id, agent, state)
         } finally {
             try {
+                await state.interrupting
                 await agent.dispose()
             } finally {
                 unsubscribe?.()
@@ -243,24 +270,24 @@ export class SessionManager {
         }
     }
 
-    private async consumePending(id: string, agent: AgentCore, state: SessionState): Promise<void> {
+    private async runAgent(id: string, agent: AgentCore, state: SessionState): Promise<boolean> {
         const running = new Set<Promise<void>>()
-
-        while (true) {
-            let batch: PendingMessage[]
-            if (state.closing && running.size === 0) {
-                batch = await this.store.recall_pending_messages(id)
-                if (batch.length === 0) break
-            } else {
-                const wait = new AbortController()
-                state.pendingWait = wait
-                try {
-                    batch = await this.store.wait_and_recall_pending_messages(id, wait.signal)
-                } finally {
-                    state.pendingWait = undefined
-                }
+        const initialWait = new AbortController()
+        state.pendingWait = initialWait
+        let firstBatch: PendingMessage[]
+        try {
+            try {
+                firstBatch = await this.store.wait_and_recall_pending_messages(id, initialWait.signal)
+            } catch (error) {
+                if (!initialWait.signal.aborted) throw error
+                firstBatch = []
             }
+        } finally {
+            if (state.pendingWait === initialWait) state.pendingWait = undefined
+        }
+        if (firstBatch.length === 0) return false
 
+        const dispatch = (batch: PendingMessage[]) => {
             for (const message of batch) {
                 if ("kind" in message) {
                     if (message.kind === "session-close" && message.expiresAt > Temporal.Now.instant().epochMilliseconds &&
@@ -270,18 +297,80 @@ export class SessionManager {
                     }
                     continue
                 }
-
-                const {operation, options} = message
-                const task = agent.handleInput(operation, options)
-                    .catch(error => console.error("处理操作失败", id, operation.kind, error))
+                if (state.closing) {
+                    void this.store.submit_pending_messages(message)
+                        .catch(error => console.error("重新排队输入失败", id, error))
+                    continue
+                }
+                const task = agent.handleInput(message.operation, message.options)
+                    .catch(error => console.error("处理操作失败", id, message.operation.kind, error))
                 running.add(task)
-                void task.then(() => {
-                    running.delete(task)
-                    if (state.closing && running.size === 0) state.pendingWait?.abort()
-                })
+                void task.finally(() => running.delete(task))
             }
         }
 
-        await agent.waitForEnd()
+        dispatch(firstBatch)
+        let idle = false
+        const waitForIdle = async (): Promise<void> => {
+            while (true) {
+                await Promise.all([...running])
+                if (running.size > 0) continue
+                await agent.waitForEnd()
+                if (running.size === 0) return
+            }
+        }
+        const idleDone = waitForIdle().then(() => {
+            idle = true
+            state.stopping = true
+            state.pendingWait?.abort()
+        }).catch(error => {
+            console.error("等待会话空闲失败", id, error)
+            idle = true
+            state.stopping = true
+            state.pendingWait?.abort()
+        })
+
+        while (!idle && !state.closing) {
+            const wait = new AbortController()
+            state.pendingWait = wait
+            let batch: PendingMessage[]
+            try {
+                try {
+                    batch = await this.store.wait_and_recall_pending_messages(id, wait.signal)
+                } catch (error) {
+                    if (!wait.signal.aborted) throw error
+                    batch = []
+                }
+            } finally {
+                if (state.pendingWait === wait) state.pendingWait = undefined
+            }
+            if (batch.length > 0) {
+                if (idle || state.stopping) {
+                    await Promise.all(batch.map(message => this.store.submit_pending_messages(message)))
+                } else {
+                    dispatch(batch)
+                }
+            }
+        }
+
+        await idleDone
+        await Promise.all([...running])
+        await agent.waitForEnd().catch(error => console.error("等待会话结束失败", id, error))
+        state.stopping = true
+        const finalBatch = await this.store.recall_pending_messages(id)
+        let hasMore = false
+        for (const message of finalBatch) {
+            if ("kind" in message) {
+                if (message.kind === "session-close" && message.expiresAt > Temporal.Now.instant().epochMilliseconds &&
+                    (message.ownerId === undefined || message.ownerId === state.ownerId)) {
+                    state.closeRequests.push(message)
+                    this.beginClose(state)
+                }
+                continue
+            }
+            await this.store.submit_pending_messages(message)
+            hasMore = true
+        }
+        return hasMore
     }
 }

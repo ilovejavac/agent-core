@@ -26,7 +26,6 @@ test("another Pod can interrupt a running session during remote close and wait f
     let immediateReads = 0
     const storedSubmissions: PendingMessage[] = []
     const consumerWaiting = Promise.withResolvers<void>()
-    const closingConsumerWaiting = Promise.withResolvers<void>()
     const history: string[] = []
     const replies = createMemoryPendingStore()
     const takePending = () => {
@@ -66,7 +65,6 @@ test("another Pod can interrupt a running session during remote close and wait f
                     signal.addEventListener("abort", wake, {once: true})
                     waitingReads++
                     if (waitingReads === 1) consumerWaiting.resolve()
-                    if (waitingReads === 2) closingConsumerWaiting.resolve()
                 })
             }
             return takePending()
@@ -144,8 +142,6 @@ test("another Pod can interrupt a running session during remote close and wait f
         assert.deepEqual(await otherPod.getActiveSessions(), [{sessionId: input.session, ownerId}])
 
         const closing = otherPod.close(input.session)
-        await closingConsumerWaiting.promise
-        await otherPod.submit(submission({kind: "user-interrupt"}))
         await closing
 
         assert.equal(creations, 1)
@@ -194,6 +190,7 @@ test("a close queued during disposal cannot close the replacement session", {tim
     const disposing = Promise.withResolvers<void>()
     const releaseDisposal = Promise.withResolvers<void>()
     let disposals = 0
+    const handledInputs: string[] = []
     const liveSessions = new Map<string, string>()
     const life = {
         async alive(id: string) { return liveSessions.get(id) ?? false },
@@ -209,7 +206,7 @@ test("a close queued during disposal cannot close the replacement session", {tim
 
         protected override async handleControlInput() {}
 
-        override async handleInput() {}
+        override async handleInput(input: UserOperation) { handledInputs.push(input.kind) }
 
         override subscribe() { return () => {} }
 
@@ -241,7 +238,8 @@ test("a close queued during disposal cannot close the replacement session", {tim
         await closing
         await owner.submit(input)
         await closingAgain
-        assert.equal(disposals, 1)
+        assert.deepEqual(handledInputs, ["user-resume", "user-interrupt", "user-resume"])
+        assert.equal(disposals, 2)
     } finally {
         releaseDisposal.resolve()
         await owner.close(input.session)
@@ -404,7 +402,8 @@ test("keeps one listener per session across submissions and allows explicit rebi
             return () => { this.listener = undefined }
         }
 
-        override async handleInput() {
+        override async handleInput(input: UserOperation) {
+            if (input.kind === "user-interrupt") return
             const runId = String(++this.seq)
             this.listener?.({
                 type: "run.started", id: `${this.id}-${runId}`, sessionId: this.id,
@@ -456,7 +455,7 @@ test("keeps one listener per session across submissions and allows explicit rebi
 
     assert.deepEqual(originalEvents, [`${first.session}-1`, `${first.session}-2`])
     assert.deepEqual(secondEvents, [`${second.session}-1`])
-    assert.deepEqual(replacementEvents, [`${first.session}-3`, `${first.session}-1`])
+    assert.deepEqual(replacementEvents, [`${first.session}-1`, `${first.session}-1`])
     unbindReplacement()
     unbindSecond()
 })

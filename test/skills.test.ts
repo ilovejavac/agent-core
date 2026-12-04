@@ -19,13 +19,21 @@ async function addSkill(root: string, relativePath: string, name: string, descri
     return path
 }
 
-test("loader requires an absolute readable directory", async () => {
+test("loader warns and returns an empty catalog for unreadable directories", async () => {
     const root = await createRoot()
     try {
-        await assert.rejects(loadSkills({skillsPath: "relative"}), /absolute skills directory/)
-        await assert.rejects(loadSkills({skillsPath: join(root, "missing")}), /ENOENT/)
+        const relative = await loadSkills({skillsPath: "relative"})
+        assert.deepEqual(relative.skills, [])
+        assert.match(relative.warnings[0]?.message ?? "", /absolute skills directory/)
+
+        const missing = await loadSkills({skillsPath: join(root, "missing")})
+        assert.deepEqual(missing.skills, [])
+        assert.match(missing.warnings[0]?.message ?? "", /ENOENT/)
+
         await writeFile(join(root, "not-a-directory"), "file")
-        await assert.rejects(loadSkills({skillsPath: join(root, "not-a-directory")}), /Expected a skills directory/)
+        const file = await loadSkills({skillsPath: join(root, "not-a-directory")})
+        assert.deepEqual(file.skills, [])
+        assert.match(file.warnings[0]?.message ?? "", /Expected a skills directory/)
     } finally {
         await rm(root, {recursive: true, force: true})
     }
@@ -123,16 +131,17 @@ test("prompt renderer injects first-occurrence skills once and preserves the req
     const prompt = "[$beta](/skills/beta/SKILL.md) then [$missing](/missing) [$alpha](/skills/alpha/SKILL.md) [$beta](/skills/beta/SKILL.md)"
     const rendered = renderSkillPrompt(prompt, skills)
 
-    assert.ok(rendered.indexOf('<skill index="1">\n    <name>beta</name>') < rendered.indexOf('<skill index="2">\n    <name>alpha</name>'))
-    assert.equal(rendered.match(/<name>beta<\/name>/g)?.length, 1)
-    assert.equal(rendered.match(/<name>alpha<\/name>/g)?.length, 1)
-    assert.ok(rendered.endsWith(`<user_request>\n${prompt}\n</user_request>`))
-    assert.ok(rendered.includes('<path>/skills/beta/SKILL.md</path>\n    <instructions>\nbeta instructions\n    </instructions>'))
+    assert.ok(rendered.indexOf("## 1. beta\n\n- Path: `/skills/beta/SKILL.md`") <
+        rendered.indexOf("## 2. alpha\n\n- Path: `/skills/alpha/SKILL.md`"))
+    assert.equal(rendered.match(/## \d+\. beta\n/g)?.length, 1)
+    assert.equal(rendered.match(/## \d+\. alpha\n/g)?.length, 1)
+    assert.ok(rendered.endsWith(`# User Request\n\n${prompt}`))
+    assert.ok(rendered.includes("- Path: `/skills/beta/SKILL.md`\n\nbeta instructions"))
     assert.ok(rendered.includes("[$missing](/missing)"))
     assert.equal(renderSkillPrompt(prompt, []), prompt)
 })
 
-test("prompt renderer inserts skill and request strings directly into XML tags", () => {
+test("prompt renderer inserts skill and request strings directly into the Markdown template", () => {
     const skill: AgentSkill = {
         name: "review & verify",
         description: "Review",
@@ -142,8 +151,8 @@ test("prompt renderer inserts skill and request strings directly into XML tags",
     const prompt = "[$review & verify](/skills/review & verify/SKILL.md)\nInspect <source> and preserve ]]> exactly."
     const rendered = renderSkillPrompt(prompt, [skill])
 
-    assert.ok(rendered.includes("<name>review & verify</name>"))
-    assert.ok(rendered.includes("<path>/skills/review & verify/SKILL.md</path>"))
+    assert.ok(rendered.includes("## 1. review & verify"))
+    assert.ok(rendered.includes("- Path: `/skills/review & verify/SKILL.md`"))
     assert.ok(rendered.includes("Keep <examples> intact and preserve ]]> exactly."))
-    assert.ok(rendered.endsWith(`<user_request>\n${prompt}\n</user_request>`))
+    assert.ok(rendered.endsWith(`# User Request\n\n${prompt}`))
 })

@@ -45,11 +45,21 @@ const manager = createManagerBuilder()
     .build()
 ```
 
-`skillsPath` must be an absolute readable directory. If `skill` is omitted, the catalog is empty. `manager.getSkills()` and `manager.getSkill(name, path)` expose the same catalog without requiring a session. When `allowSkills` is omitted, it defaults to `"*"`: all flat skills and the latest version from each version group load. `allowSkills` accepts a selector string, an array of strings and/or objects, or an object mapping patterns to versions. A string uses `pattern[:version]`; an object uses the pattern as its key and version as its value. An omitted version, an empty version, or `latest` selects the highest version. An explicit version selects only that version. Empty arrays and objects select no skills.
+`skillsPath` is normally an absolute readable directory. If it is missing or
+unreadable, the manager emits a warning and uses an empty catalog; if `skill`
+is omitted, the catalog is empty. `manager.getSkills()` and
+`manager.getSkill(name, path)` expose the current catalog without requiring a
+session. When `allowSkills` is omitted, it defaults to `"*"`: all flat skills
+and the latest version from each version group load. `allowSkills` accepts a
+selector string, an array of strings and/or objects, or an object mapping
+patterns to versions. A string uses `pattern[:version]`; an object uses the
+pattern as its key and version as its value. An omitted version, an empty
+version, or `latest` selects the highest version. An explicit version selects
+only that version. Empty arrays and objects select no skills.
 
 Patterns match only the immediate directory name under `skillsPath`; frontmatter `name` is still used as the skill's loaded name, but does not participate in selection. `*` is the only wildcard, may appear anywhere in a pattern, and matches zero or more characters; other characters are literal and matching is case-sensitive. This lets the catalog loader filter unrelated directories before reading their skill files. Flat skills use `<skillsPath>/<name>/SKILL.md`; versioned skills use `<skillsPath>/<group>/<version>/SKILL.md`. Version directories must contain only numeric dot-separated segments such as `01`, `1`, `1.2`, or `1.2.3`. The filename must be exactly `SKILL.md` (uppercase). Versions are compared numerically by dot-separated segment, with missing segments treated as zero; numerically equal directory names use lexical order as a stable tie-breaker. An explicit version reads only its matching directory. `latest` tries version directories from highest to lowest in batches of four, choosing the highest valid skill in the first batch with a valid candidate; it proceeds to older batches only when the current batch has no valid skill. A group with one or more numeric version directories is versioned, so its own flat `SKILL.md` is never loaded; flat skills are loaded only when the group has no numeric version directories.
 
-Each immediate directory activates at most one skill version. If multiple selectors match it, an explicit version outranks `latest`, a non-wildcard pattern outranks a wildcard pattern, and earlier selectors in array/object insertion order win remaining ties. Unmatched skills and selectors are skipped. To invoke a loaded skill, include its exact `[$name](absolute-SKILL.md-path)` mention in the prompt. Matching skills are added before the original prompt as numbered `<skill>` elements inside `<skills>`; the original prompt follows in `<user_request>`. Unknown mentions remain unchanged and are ignored.
+Each immediate directory activates at most one skill version. If multiple selectors match it, an explicit version outranks `latest`, a non-wildcard pattern outranks a wildcard pattern, and earlier selectors in array/object insertion order win remaining ties. Unmatched skills and selectors are skipped. To invoke a loaded skill, include its exact `[$name](absolute-SKILL.md-path)` mention in the prompt. Matching skills are added before the original prompt as numbered Markdown sections under a `# Skills` heading; the original prompt follows under `# User Request`. Unknown mentions remain unchanged and are ignored.
 
 ## Active Sessions
 
@@ -60,3 +70,31 @@ Each immediate directory activates at most one skill version. If multiple select
 `SessionManager.close(id)` gracefully drains the session. A close from another Pod uses the shared `HistoryStore` pending queue and waits up to 30 seconds for disposal to finish or for the targeted owner to leave. It throws on timeout or if the owner reports a disposal failure.
 
 For multi-Pod deployments, all managers must use the same pending queues and shared `AgentLife` liveness records. Store the `ownerId` passed to `AgentLife.report`, return it from `alive`, and implement `release` to clear the record when its owner matches. This scopes a close to the running instance even if the session is later reopened. A `HistoryStore` adapter must round-trip each `PendingMessage` variant under its `session` key, including the reply queues under the reserved `@agent-core/close/` prefix. Adapters can expire close requests and replies using their `expiresAt` timestamps. Update all Pod versions and store adapters before routing cross-Pod close requests.
+
+## Run Lifetime and Queued Inputs
+
+Each active run owns one agent instance and one run-scoped skill snapshot. The
+manager keeps the shared pending queue receiver active while that agent is
+working, so `user-input` operations with `steer`, `followup`, or `aside` modes
+are delivered as soon as they arrive without pausing streamed output. A
+`session-close` received from another Pod interrupts the agent, flushes history,
+disposes the run, and posts the close result to its reply queue. Calling
+`manager.close(id)` uses the same cleanup path for an early local interruption.
+
+When the SDK becomes idle, the manager cancels its queue wait and performs one
+non-blocking pending-message read. If that read is empty, history is persisted,
+the agent is disposed, and ownership is released; the manager does not keep an
+idle agent alive waiting for a future message. Messages arriving during this
+final cleanup stay in the shared queue and start a fresh agent after release.
+Subsequent input (including `user-resume`) creates a new agent, restores stored
+history, and invokes the adapter's normal SDK resume behavior for resume
+operations.
+
+## Skill Refresh and Failures
+
+Skill catalogs are cached by normalized `skillsPath` and `allowSkills`, using a
+metadata fingerprint of directory entries and skill files. Manager skill
+queries and each new run refresh that fingerprint; unchanged metadata reuses
+the parsed catalog, while new version directories or changed `SKILL.md` files
+cause a reload. Malformed individual skills are skipped with warnings so they
+cannot prevent an agent from starting.

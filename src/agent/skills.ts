@@ -1,11 +1,15 @@
-import {readdir, readFile, stat} from "node:fs/promises"
-import {isAbsolute, join} from "node:path"
+import {lstat, readdir, readFile, realpath, stat} from "node:fs/promises"
+import {isAbsolute, join, resolve} from "node:path"
 import type {AgentSkill, SkillAllowEntry, SkillAllowList, SkillCatalog, SkillWarning} from "../model.ts"
 
 export type SkillLoaderOptions = {
-    skillsPath: string
+    skillsPath?: string
     allowSkills?: SkillAllowList
 }
+
+type CachedCatalog = {fingerprint: string; catalog: SkillCatalog}
+const catalogCache = new Map<string, CachedCatalog>()
+const catalogLoads = new Map<string, Promise<SkillCatalog>>()
 
 export function createSkillIndex(skills: readonly AgentSkill[]): ReadonlyMap<string, AgentSkill> {
     const index = new Map<string, AgentSkill>()
@@ -39,8 +43,53 @@ const SKILL_FILE = "SKILL.md"
 const VERSION_LOAD_BATCH_SIZE = 4
 
 export async function loadSkills({skillsPath, allowSkills}: SkillLoaderOptions): Promise<SkillCatalog> {
-    if (!isAbsolute(skillsPath)) throw new Error(`Expected an absolute skills directory: ${skillsPath}`)
-    if (!(await stat(skillsPath)).isDirectory()) throw new Error(`Expected a skills directory: ${skillsPath}`)
+    const requestedPath = skillsPath ?? ""
+    const normalizedPath = isAbsolute(requestedPath) ? resolve(requestedPath) : requestedPath
+    const cacheKey = `${normalizedPath}\0${normalizeAllowSkillsKey(allowSkills)}`
+    const existingLoad = catalogLoads.get(cacheKey)
+    if (existingLoad) return existingLoad
+
+    const loading = loadSkillsCached(normalizedPath, allowSkills, cacheKey)
+    catalogLoads.set(cacheKey, loading)
+    try {
+        return await loading
+    } finally {
+        catalogLoads.delete(cacheKey)
+    }
+}
+
+async function loadSkillsCached(skillsPath: string, allowSkills: SkillAllowList | undefined, cacheKey: string): Promise<SkillCatalog> {
+    let fingerprint: string
+    try {
+        fingerprint = await fingerprintSkillsPath(skillsPath)
+    } catch (error) {
+        const warning = {path: skillsPath, message: errorMessage(error)}
+        const catalog = {skills: [], warnings: [warning]}
+        catalogCache.set(cacheKey, {fingerprint: `error:${warning.message}`, catalog})
+        console.warn(`无法读取技能目录 ${skillsPath}: ${warning.message}`)
+        return catalog
+    }
+    const cached = catalogCache.get(cacheKey)
+    if (cached?.fingerprint === fingerprint) return cached.catalog
+
+    let catalog: SkillCatalog
+    try {
+        catalog = await loadSkillsFromDirectory(skillsPath, allowSkills)
+    } catch (error) {
+        const warning = {path: skillsPath, message: errorMessage(error)}
+        catalog = {skills: [], warnings: [warning]}
+        console.warn(`无法读取技能目录 ${skillsPath}: ${warning.message}`)
+    }
+    catalogCache.set(cacheKey, {fingerprint, catalog})
+    return catalog
+}
+
+async function loadSkillsFromDirectory(skillsPath: string, allowSkills?: SkillAllowList): Promise<SkillCatalog> {
+    if (!isAbsolute(skillsPath)) {
+        const warning = {path: skillsPath, message: `Expected an absolute skills directory: ${skillsPath}`}
+        console.warn(`无法读取技能目录 ${skillsPath}: ${warning.message}`)
+        return {skills: [], warnings: [warning]}
+    }
 
     const selectors = normalizeAllowSkills(allowSkills)
     const warnings: SkillWarning[] = []
@@ -148,11 +197,71 @@ export async function loadSkills({skillsPath, allowSkills}: SkillLoaderOptions):
         if (matches[0]) selected.push(matches[0].candidate)
     }
 
-    return {
+    const catalog = {
         skills: selected.map(candidate => candidate.skill)
             .sort((left, right) => compareSkillOrder(left, right)),
         warnings,
     }
+    for (const warning of warnings) console.warn(`跳过技能 ${warning.path}: ${warning.message}`)
+    return catalog
+}
+
+function normalizeAllowSkillsKey(allowSkills?: SkillAllowList): string {
+    return JSON.stringify(normalizeAllowSkills(allowSkills).map(selector => [selector.pattern, selector.version]))
+}
+
+async function fingerprintSkillsPath(skillsPath: string): Promise<string> {
+    if (!isAbsolute(skillsPath)) throw new Error(`Expected an absolute skills directory: ${skillsPath}`)
+    const root = await stat(skillsPath)
+    if (!root.isDirectory()) throw new Error(`Expected a skills directory: ${skillsPath}`)
+
+    const entries: string[] = []
+    const visited = new Set<string>()
+    const visit = async (directory: string, relative: string): Promise<void> => {
+        try {
+            const canonical = await realpath(directory)
+            if (visited.has(canonical)) return
+            visited.add(canonical)
+        } catch {
+            return
+        }
+        let children
+        try {
+            children = (await readdir(directory, {withFileTypes: true}))
+                .filter(entry => !entry.name.startsWith("."))
+                .sort((left, right) => compareStrings(left.name, right.name))
+        } catch (error) {
+            entries.push(`${relative}:error:${errorMessage(error)}`)
+            return
+        }
+        for (const entry of children) {
+            const path = join(directory, entry.name)
+            const childRelative = relative ? `${relative}/${entry.name}` : entry.name
+            let metadata
+            try {
+                metadata = await lstat(path, {bigint: true})
+            } catch (error) {
+                entries.push(`${childRelative}:error:${errorMessage(error)}`)
+                continue
+            }
+            const mtime = metadata.mtimeNs?.toString() ?? String(metadata.mtimeMs)
+            entries.push(`${childRelative}:${metadata.mode}:${metadata.size}:${mtime}:${metadata.isDirectory() ? "d" : metadata.isSymbolicLink() ? "l" : "f"}`)
+            if (metadata.isDirectory() || metadata.isSymbolicLink()) {
+                try {
+                    if (metadata.isSymbolicLink()) {
+                        const target = await stat(path, {bigint: true})
+                        const targetMtime = target.mtimeNs?.toString() ?? String(target.mtimeMs)
+                        entries.push(`${childRelative}:target:${target.mode}:${target.size}:${targetMtime}:${target.isDirectory() ? "d" : "f"}`)
+                    }
+                    await visit(path, childRelative)
+                } catch (error) {
+                    entries.push(`${childRelative}:error:${errorMessage(error)}`)
+                }
+            }
+        }
+    }
+    await visit(skillsPath, "")
+    return entries.join("\n")
 }
 
 export function renderSkillPrompt(prompt: string, skills: readonly AgentSkill[]): string {
@@ -171,13 +280,11 @@ export function renderSkillPrompt(prompt: string, skills: readonly AgentSkill[])
     if (matched.size === 0) return prompt
 
     const blocks = [...matched.values()].map((skill, index) =>
-        `  <skill index="${index + 1}">\n` +
-        `    <name>${skill.name}</name>\n` +
-        `    <path>${skill.path}</path>\n` +
-        `    <instructions>\n${skill.content}\n    </instructions>\n` +
-        "  </skill>",
+        `## ${index + 1}. ${skill.name}\n\n` +
+        `- Path: \`${skill.path}\`\n\n` +
+        skill.content,
     )
-    return `<skills>\n${blocks.join("\n")}\n</skills>\n\n<user_request>\n${prompt}\n</user_request>`
+    return `# Skills\n\n${blocks.join("\n\n---\n\n")}\n\n---\n\n# User Request\n\n${prompt}`
 }
 
 function parseSkillFrontmatter(content: string): {name?: string; description?: string} | undefined {
