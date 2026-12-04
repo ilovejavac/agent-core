@@ -39,6 +39,7 @@ export type {
     SessionLock,
     SessionLockAcquireOptions,
     SessionLockLease,
+    SessionManager,
     SubmissionFailureReason,
 }
 export {

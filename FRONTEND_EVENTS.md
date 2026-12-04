@@ -2,9 +2,9 @@
 
 ## 订阅入口
 
-服务端通过 `createManagerBuilder().persistence(persistence).build()` 创建管理器，再用 `manager.bindListener(sessionId, listener)` 绑定会话的实时事件。每个会话只能绑定一个 listener，重复绑定会直接跳过并保留原绑定，返回的解绑函数不执行任何操作。前端先建立会话订阅，再提交用户输入。绑定持续到调用返回的解绑函数，连接断开时应调用它。历史记录由业务服务通过 `HistoryStore.load_history_from_store(sessionId)` 提供。
+服务端通过 `createManagerBuilder().persistence(persistence).build()` 创建管理器，再用 `manager.bindListener(sessionId, listener)` 绑定会话的实时事件。每个会话只能绑定一个 listener，重复绑定会直接跳过并保留原绑定，返回的解绑函数不执行任何操作。前端先建立会话订阅，再提交用户输入。绑定持续到调用返回的解绑函数，连接断开时应调用它。历史记录由业务服务通过 `await manager.loadHistory(sessionId)` 读取，当前尚未被会话消费的待处理提交可通过 `await manager.loadPending(sessionId)` 只读查询，两者均与管理器共享同一份持久化实例与恢复语义。
 
-实时监听器通过 `context.compaction.started` 和 `context.compaction.ended` 展示压缩状态。`context.compaction.result` 包含摘要和恢复快照，`payload.sdk` 标识快照来源。该事件只追加到历史，业务服务向前端返回历史记录时应过滤该事件。旧历史的 `context.compaction.ended` 如带有 `payload.entries`，也应移除该字段。
+实时监听器通过 `context.compaction.started` 和 `context.compaction.ended` 展示压缩状态。`context.compaction.result` 包含摘要和恢复快照，`payload.sdk` 标识快照来源。该事件只追加到历史，不会投递给监听器；`manager.loadHistory(sessionId)` 会自动过滤 `context.compaction.result`，并移除旧历史 `context.compaction.ended` 中残留的 `payload.entries` 字段。
 
 ```ts
 import type { SessionManager } from "@centlu/agent-core"

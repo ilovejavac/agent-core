@@ -37,6 +37,7 @@ export function createSessionStoreFromPersistence(
         enqueueForNewOwner: pending.enqueueForNewOwner,
         enqueueForActiveOwner: pending.enqueueForActiveOwner,
         enqueueControl: pending.enqueueControl,
+        peekPending: pending.peekPending,
         recallForOwner: pending.recallForOwner,
         waitAndRecallForOwner: pending.waitAndRecallForOwner,
         inspectFinalPending: pending.inspectFinalPending,

@@ -5,10 +5,12 @@ import {
     SubmissionError,
     createMemorySessionLock,
     isManagedAgentLife,
+    isManagedSessionStore,
     type HistoryStore,
     type SessionLock,
 } from "./agent/index.ts"
 import {createSkillIndex, skillIndexKey} from "./agent/skills.ts"
+import type {AgentEventDelivery} from "./event.ts"
 import type {
     ActivitySession,
     AgentEventListener,
@@ -16,6 +18,7 @@ import type {
     AgentOptions,
     AgentSkill,
     SkillCatalog,
+    Submission,
     SubmitRequest,
     TurnCredentials,
 } from "./model.ts"
@@ -97,6 +100,44 @@ export class SessionManager {
 
     async getActiveSessions(): Promise<ActivitySession[]> {
         return this.life.getActiveSessions?.() ?? []
+    }
+
+    async loadHistory(id: string): Promise<AgentEventDelivery[]> {
+        validateSessionId(id)
+        const events = await this.store.load_history_from_store(id)
+        const delivery: AgentEventDelivery[] = []
+        for (const event of events) {
+            if (event.type === "context.compaction.result") continue
+            if (event.type === "context.compaction.ended" && event.payload && "entries" in event.payload) {
+                const {entries: _entries, ...payload} = event.payload as typeof event.payload & {entries?: unknown}
+                delivery.push({...event, payload})
+                continue
+            }
+            delivery.push(event)
+        }
+        return delivery
+    }
+
+    async loadPending(id: string): Promise<Submission[]> {
+        validateSessionId(id)
+        if (!isManagedSessionStore(this.store)) return []
+        const alive = await this.life.alive(id)
+        const localSession = this.sessions.get(id)
+        const activeLocal = localSession && !this.isLocalSessionStale(localSession, alive)
+            ? localSession
+            : undefined
+
+        let activeGeneration: string | null | undefined
+        if (typeof alive === "string") {
+            activeGeneration = alive
+        } else if (activeLocal) {
+            activeGeneration = activeLocal.state.ownerId
+        } else if (!alive) {
+            activeGeneration = null
+        } else {
+            activeGeneration = undefined
+        }
+        return this.store.peekPending(id, activeGeneration)
     }
 
     bindListener(id: string, listener: AgentEventListener): () => void {

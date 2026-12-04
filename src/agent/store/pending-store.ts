@@ -70,6 +70,7 @@ export function createPendingStoreFromPersistence(
         owner: {generation?: string; fencingToken?: number},
     ): Promise<void>
     enqueueControl(message: SessionCloseRequest | SessionCloseResult): Promise<void>
+    peekPending(id: string, activeGeneration?: string | null): Promise<Submission[]>
     recallForOwner(id: string, owner?: OwnerContext): Promise<PendingMessage[]>
     waitAndRecallForOwner(id: string, signal: AbortSignal, owner?: OwnerContext): Promise<PendingMessage[]>
     inspectFinalPending(
@@ -262,6 +263,32 @@ export function createPendingStoreFromPersistence(
             }
             await persistence.append(key, `${JSON.stringify(record)}\n`)
             notifyWaiters(id)
+        },
+
+        async peekPending(id: string, activeGeneration?: string | null): Promise<Submission[]> {
+            const key = pendingStorageKey(id)
+            const entry = await persistence.read(key)
+            if (!entry || entry.value.length === 0) return []
+            const parsed = parsePendingLines(entry.value)
+            const expectedGeneration = activeGeneration === undefined
+                ? parsed.header?.generation
+                : activeGeneration
+
+            const submissions: Submission[] = []
+            for (const record of parsed.records) {
+                if ("kind" in record.message) continue
+                if (expectedGeneration === null) {
+                    if (record.generation !== undefined) continue
+                } else if (
+                    expectedGeneration !== undefined &&
+                    record.generation !== undefined &&
+                    record.generation !== expectedGeneration
+                ) {
+                    continue
+                }
+                submissions.push(record.message)
+            }
+            return submissions
         },
 
         async submit_pending_messages(message: PendingMessage): Promise<void> {

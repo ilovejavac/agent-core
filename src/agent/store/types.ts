@@ -167,6 +167,7 @@ export interface ManagedSessionStore extends HistoryStore {
         owner: {generation?: string; fencingToken?: number},
     ): Promise<void>
     enqueueControl(message: SessionCloseRequest | SessionCloseResult): Promise<void>
+    peekPending(id: string, activeGeneration?: string | null): Promise<Submission[]>
     recallForOwner(id: string, owner: OwnerContext): Promise<PendingMessage[]>
     waitAndRecallForOwner(id: string, signal: AbortSignal, owner: OwnerContext): Promise<PendingMessage[]>
     inspectFinalPending(
