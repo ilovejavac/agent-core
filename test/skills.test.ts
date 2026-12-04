@@ -1,10 +1,10 @@
 import assert from "node:assert/strict"
-import {mkdir, mkdtemp, rm, writeFile} from "node:fs/promises"
+import {mkdir, mkdtemp, readFile, rm, writeFile} from "node:fs/promises"
 import {tmpdir} from "node:os"
 import {dirname, join} from "node:path"
 import test from "node:test"
 import {createManagerBuilder} from "../src/index.ts"
-import {createMemoryAgentLife, createMemoryPendingStore} from "../src/agent/store.ts"
+import {createMemoryPersistence} from "../src/agent/store/index.ts"
 import {loadSkills, renderSkillPrompt} from "../src/agent/skills.ts"
 import type {AgentSkill} from "../src/model.ts"
 
@@ -49,7 +49,7 @@ test("loader preserves allow-list version selection and raw file content", async
         const catalog = await loadSkills({skillsPath: root, allowSkills: ["review:1", {review: "latest"}]})
         assert.equal(catalog.skills.length, 1)
         assert.equal(catalog.skills[0]?.path, olderPath)
-        assert.equal(catalog.skills[0]?.content, await Bun.file(olderPath).text())
+        assert.equal(catalog.skills[0]?.content, await readFile(olderPath, "utf8"))
 
         const latest = await loadSkills({skillsPath: root, allowSkills: "review"})
         assert.equal(latest.skills[0]?.path, latestPath)
@@ -80,14 +80,7 @@ test("manager exposes the one global asynchronous catalog without a session", as
     const root = await createRoot()
     try {
         const skillPath = await addSkill(root, "review/SKILL.md", "review")
-        const store = {
-            ...createMemoryPendingStore(),
-            async load_history_from_store() { return [] },
-            async append_history_to_store() {},
-        }
         const manager = createManagerBuilder()
-            .store(store)
-            .life(createMemoryAgentLife())
             .skill({skillsPath: root})
             .build()
 
@@ -98,24 +91,17 @@ test("manager exposes the one global asynchronous catalog without a session", as
         assert.equal(await manager.getSkill("review", `${skillPath}.other`), undefined)
         assert.equal(await manager.getSkills(), skills)
 
-        const emptyManager = createManagerBuilder()
-            .store(store)
-            .life(createMemoryAgentLife())
-            .build()
+        const emptyManager = createManagerBuilder().build()
         assert.deepEqual(await emptyManager.getSkills(), [])
     } finally {
         await rm(root, {recursive: true, force: true})
     }
 })
 
-test("manager builder chains memory defaults and setters", async () => {
+test("manager builder chains persistence, lock, and skill setters with local defaults", async () => {
     const manager = createManagerBuilder()
-        .life(createMemoryAgentLife())
-        .store({
-            ...createMemoryPendingStore(),
-            async load_history_from_store() { return [] },
-            async append_history_to_store() {},
-        })
+        .persistence(createMemoryPersistence())
+        .lockTimeout(1_000)
         .skill()
         .build()
 

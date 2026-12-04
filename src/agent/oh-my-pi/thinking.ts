@@ -6,7 +6,7 @@ export const thinkingLevels = {
     low: ThinkingLevel.Low,
     medium: ThinkingLevel.Medium,
     high: ThinkingLevel.High,
-    xhigh: ThinkingLevel.XHigh,
+    xHigh: ThinkingLevel.XHigh,
     max: ThinkingLevel.Max,
     ultra: ThinkingLevel.Max,
 } satisfies Record<TurnConfig["thinkingLevel"], ThinkingLevel>

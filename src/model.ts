@@ -35,7 +35,8 @@ export type UserCompact = {
 
 export type UserSettingOverride = {
     kind: "user-setting-override"
-    setting: TurnConfig
+    setting: TurnConfig,
+    credentials: TurnCredentials
 }
 
 export type AgentOptions = {
@@ -58,7 +59,7 @@ export type TurnConfig = {
     model: string
     contextWindow: number,
     maxTokens: number,
-    thinkingLevel: 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra',
+    thinkingLevel: 'none' | 'low' | 'medium' | 'high' | 'xHigh' | 'max' | 'ultra',
 }
 
 export type TurnCredentials = {
@@ -85,7 +86,7 @@ export type SkillCatalog = {
     warnings: readonly SkillWarning[]
 }
 
-export type UserOperation = UserInput | UserInterrupt | UserCompact | UserResume
+export type UserOperation = UserInput | UserInterrupt | UserCompact | UserResume | UserSettingOverride
 
 export type Submission = {
     session: string,

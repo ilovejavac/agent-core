@@ -14,8 +14,31 @@ type Run = {
     paused: boolean
     turnId?: string
     lastAssistant?: AssistantMessage
+    lastRetryError?: string
     messages: Map<string, string>
     toolCalls: Map<string, {turnId?: string; ready: boolean}>
+}
+
+const nowMs = (): number => typeof Temporal !== "undefined"
+    ? Temporal.Now.instant().epochMilliseconds
+    : Date.now()
+
+function toolErrorMessage(result: JsonValue | undefined): string | undefined {
+    if (typeof result === "string") return result || undefined
+    if (!result || typeof result !== "object" || Array.isArray(result)) return undefined
+    if (typeof result.error === "string" && result.error) return result.error
+    if (typeof result.message === "string" && result.message) return result.message
+    if (Array.isArray(result.content)) {
+        const text = result.content
+            .filter((part): part is {type: "text"; text: string} =>
+                part != null && typeof part === "object" && !Array.isArray(part) &&
+                part.type === "text" && typeof part.text === "string",
+            )
+            .map(part => part.text)
+            .join("\n")
+        if (text) return text
+    }
+    return undefined
 }
 
 function jsonValue(value: unknown): JsonValue | undefined {
@@ -66,7 +89,7 @@ export function toEvents(
     function emit(data: AgentEventData, turnId?: string): AgentEvent {
         return {
             ...data, id: idWorker.newId(), sessionId, seq: ++seq,
-            timestamp: Temporal.Now.instant().epochMilliseconds,
+            timestamp: nowMs(),
             ...(turnId ? {turnId} : {}),
         }
     }
@@ -99,6 +122,7 @@ export function toEvents(
                 if (!run.paused) return []
                 run.paused = false
                 run.lastAssistant = undefined
+                run.lastRetryError = undefined
                 return [emit({type: "run.resumed", runId: run.id, payload: null})]
             }
             case "auto_compaction_start":
@@ -177,15 +201,19 @@ export function toEvents(
                 return [emit({type: "run.paused", runId, payload: {yielded: event.yielded, awaiting: event.awaiting}})]
             case "agent_end": {
                 const last = event.messages.findLast((message): message is AssistantMessage => message.role === "assistant") ?? run.lastAssistant
+                const retryError = last ? undefined : run.lastRetryError
                 run = undefined
+                const status = last ? assistantOutcome(last) : retryError ? "failed" : "unknown"
+                const errorMessage = last?.errorMessage ?? retryError
                 return [emit({type: "run.ended", runId, payload: {
-                    status: assistantOutcome(last),
-                    ...(last?.errorMessage ? {error: {message: last.errorMessage}} : {}),
+                    status,
+                    ...(errorMessage ? {error: {message: errorMessage}} : {}),
                 }})]
             }
             case "turn_start": {
                 const turnId = run.turnId = idWorker.newId()
                 run.lastAssistant = undefined
+                run.lastRetryError = undefined
                 return [emit({type: "turn.started", runId, payload: {turnId}}, turnId)]
             }
             case "turn_end": {
@@ -268,9 +296,11 @@ export function toEvents(
             case "tool_execution_end": {
                 const {toolCallId} = event
                 const result = jsonValue(event.result)
+                const errorMessage = event.isError ? toolErrorMessage(result) : undefined
                 return [emit({type: "tool.execution.ended", runId, payload: {
                     toolCallId, status: event.isError ? "failed" : "succeeded",
                     ...(result !== undefined ? {result} : {}),
+                    ...(errorMessage !== undefined ? {error: {message: errorMessage}} : {}),
                 }}, run.toolCalls.get(toolCallId)?.turnId)]
             }
             case "auto_retry_start":
@@ -279,6 +309,7 @@ export function toEvents(
                     error: {message: event.errorMessage},
                 }})]
             case "auto_retry_end":
+                run.lastRetryError = event.success ? undefined : (event.finalError ?? run.lastRetryError)
                 return [emit({type: "retry.ended", runId, payload: {
                     attempt: event.attempt, success: event.success,
                     ...(event.finalError ? {error: {message: event.finalError}} : {}),

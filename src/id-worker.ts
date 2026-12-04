@@ -12,6 +12,10 @@ const CHARS_36 = "0123456789abcdefghijklmnopqrstuvwxyz";
 const CHARS_52 = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
 const CHARS_62 = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
+const nowMs = (): number => typeof Temporal !== "undefined"
+    ? Temporal.Now.instant().epochMilliseconds
+    : Date.now()
+
 function createIdWorker() {
     const { process } = globalThis as typeof globalThis & { process?: { env?: { WORKER_ID?: string } } };
     const configuredWorkerId = process?.env?.WORKER_ID?.trim() ?? DEFAULT_WORKER_ID;
@@ -26,7 +30,7 @@ function createIdWorker() {
     let lastTimestamp = -1;
 
     function nextID(): bigint {
-        let timestamp = Temporal.Now.instant().epochMilliseconds;
+        let timestamp = nowMs();
 
         if (timestamp === lastTimestamp) {
             sequence = (sequence + 1n) & SEQUENCE_MASK;
@@ -81,9 +85,9 @@ function createIdWorker() {
 }
 
 function untilNextMillis(last: number): number {
-    let timestamp = Temporal.Now.instant().epochMilliseconds;
+    let timestamp = nowMs();
     while (timestamp <= last) {
-        timestamp = Temporal.Now.instant().epochMilliseconds;
+        timestamp = nowMs();
     }
     return timestamp;
 }

@@ -6,9 +6,11 @@ export type JsonValue =
 export type Outcome = "succeeded" | "failed" | "cancelled" | "unknown"
 type EventError = { code?: string; message: string }
 
-export enum AgentSdk {
-    OhMyPi = "oh-my-pi",
-}
+export const AgentSdk = {
+    OhMyPi: "oh-my-pi",
+} as const
+
+export type AgentSdk = typeof AgentSdk[keyof typeof AgentSdk]
 
 type MessageHeader = {
     messageId: string
@@ -104,4 +106,4 @@ export type AgentEventData = {
 
 export type AgentEvent = EventEnvelope & AgentEventData
 
-export type AgentEventDelivery = AgentEvent
+export type AgentEventDelivery = Exclude<AgentEvent, { type: "context.compaction.result" }>

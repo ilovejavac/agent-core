@@ -14,7 +14,7 @@ Live `message.ended` carries the complete message content, `messageId`, and `rol
 
 `AgentEventListener` delivers complete messages, tool calls, progress, results, and lifecycle status through the listener's send queue.
 
-Create the manager with `createManagerBuilder().life(life).store(store).build()` and bind one listener per session with `manager.bindListener(sessionId, listener)`. A duplicate bind leaves the current listener active and returns a no-op cleanup function. Call the returned function when the connection closes. The binding lasts until explicitly removed, including across submissions and session restarts. In a multi-Pod deployment, bind on the manager running the session or forward events from that Pod through the application.
+Create the manager with `createManagerBuilder(dir).build()` for the single-process Node.js/Bun file-backed default, or compose custom adapters with `.persistence(...)`, `.lock(...)`, and `.lockTimeout(...)`. See [Persistence and Session Lock Adapter Contract](docs/persistence-contract.md) for the Redis/MySQL adapter specification. Bind one listener per session with `manager.bindListener(sessionId, listener)`. A duplicate bind leaves the current listener active and returns a no-op cleanup function. Call the returned function when the connection closes. The binding lasts until explicitly removed, including across submissions and session restarts. In a multi-Pod deployment, bind on the manager running the session or forward events from that Pod through the application.
 
 History stores receive the original non-delta events. The payload of `context.compaction.result` carries `sdk` (`AgentSdk.OhMyPi` serializes as `"oh-my-pi"`), a summary when available, and opaque JSON `entries` for restoration. This event is stored without being delivered to listeners; omit it when serving history for frontend playback. Listeners receive `context.compaction.started` and `context.compaction.ended` to display compaction status. Live delivery proceeds independently of history writes. The listener's `seq` orders live delivery within each binding and running session.
 
@@ -32,12 +32,13 @@ Set `SubmitRequest.options.mcpJsonPath` to load a JSON file with an `mcpServers`
 
 ## Session Skills
 
-Create a manager with the chainable builder. Unset parts default to the in-memory implementations:
+Create a manager with the chainable builder. Unset persistence defaults to local file storage when `dir` is provided and local memory otherwise:
 
 ```ts
-const manager = createManagerBuilder()
-    .life(life)
-    .store(store)
+const manager = createManagerBuilder("/absolute/path/to/data")
+    .persistence(persistence) // optional: combined Persistence or { history?, pending?, life? }
+    .lock(lock)               // optional: SessionLock (defaults to in-process mutex)
+    .lockTimeout(5_000)       // optional: lock-wait timeout in ms
     .skill({
         skillsPath: "/absolute/path/to/skills",
         allowSkills: ["review", {"skill-a": "latest"}],
@@ -81,14 +82,7 @@ are delivered as soon as they arrive without pausing streamed output. A
 disposes the run, and posts the close result to its reply queue. Calling
 `manager.close(id)` uses the same cleanup path for an early local interruption.
 
-When the SDK becomes idle, the manager cancels its queue wait and performs one
-non-blocking pending-message read. If that read is empty, history is persisted,
-the agent is disposed, and ownership is released; the manager does not keep an
-idle agent alive waiting for a future message. Messages arriving during this
-final cleanup stay in the shared queue and start a fresh agent after release.
-Subsequent input (including `user-resume`) creates a new agent, restores stored
-history, and invokes the adapter's normal SDK resume behavior for resume
-operations.
+When the SDK becomes idle, the manager cancels its queue wait, acquires the per-session `SessionLock`, and performs its final pending-message recall. If messages exist for the active generation, it releases the lock and recreates the agent to process them; if the queue is empty, it holds the lock through draining, agent disposal, final history writes, and ownership release so submissions either become visible before the final recall or wait until release before starting the next owner. `submit()` returns once the message is durably enqueued (throwing `SubmissionError` on lock timeout or persistence failure without background enqueueing), and stale-generation pending records are ignored/removed on takeover. See [docs/persistence-contract.md](docs/persistence-contract.md) for full persistence, CAS, fencing, and locking semantics. Subsequent input (including `user-resume`) creates a new agent, restores stored history, and invokes the adapter's normal SDK resume behavior for resume operations.
 
 ## Skill Refresh and Failures
 

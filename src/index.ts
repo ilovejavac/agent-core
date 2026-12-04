@@ -1,75 +1,144 @@
-import type {AgentLife, SkillAllowList, SkillCatalog} from './model.ts'
-import type {HistoryStore} from './agent'
-import {createFileBasedHistoryAppendLoader, createMemoryAgentLife, createMemoryPendingStore} from './agent'
-import {CreateOhMyPiAgent} from './agent/oh-my-pi'
-import {loadSkills} from './agent/skills.ts'
-import {SessionManager} from './session-manager.ts'
+import type {SkillAllowList, SkillCatalog} from "./model.ts"
+import {
+    DEFAULT_LOCK_TIMEOUT_MS,
+    PersistenceConflictError,
+    SessionLockTimeoutError,
+    StaleFencingTokenError,
+    SubmissionError,
+    createAgentLifeFromPersistence,
+    createFilePersistence,
+    createMemoryPersistence,
+    createMemorySessionLock,
+    createSessionStoreFromPersistence,
+    isPersistence,
+    type Persistence,
+    type PersistenceAppendOptions,
+    type PersistenceConfig,
+    type PersistenceEntry,
+    type PersistenceVersion,
+    type PersistenceWriteOptions,
+    type PersistenceWriteResult,
+    type SessionLock,
+    type SessionLockAcquireOptions,
+    type SessionLockLease,
+    type SubmissionFailureReason,
+} from "./agent"
+import {loadSkills} from "./agent/skills.ts"
+import {SessionManager} from "./session-manager.ts"
 
-export * from './model'
-export * from './event'
-export type {HistoryStore, PendingMessage} from './agent/index'
-export {type AgentCore} from './agent/core'
+export * from "./model.ts"
+export * from "./event.ts"
+export type {
+    Persistence,
+    PersistenceAppendOptions,
+    PersistenceConfig,
+    PersistenceEntry,
+    PersistenceVersion,
+    PersistenceWriteOptions,
+    PersistenceWriteResult,
+    SessionLock,
+    SessionLockAcquireOptions,
+    SessionLockLease,
+    SubmissionFailureReason,
+}
+export {
+    PersistenceConflictError,
+    SessionLockTimeoutError,
+    StaleFencingTokenError,
+    SubmissionError,
+}
 
-type ManagerOptions = {
-    skill?: {
-        skillsPath?: string
-        allowSkills?: SkillAllowList
-    }
+type SkillOptions = {
+    skillsPath?: string
+    allowSkills?: SkillAllowList
 }
 
 class ManagerBuilder {
-    private historyStore?: HistoryStore
-    private agentLife: AgentLife
-    private managerOptions: ManagerOptions = {}
+    private historyPersistence?: Persistence
+    private pendingPersistence?: Persistence
+    private lifePersistence?: Persistence
+    private sessionLock?: SessionLock
+    private lockTimeoutMs = DEFAULT_LOCK_TIMEOUT_MS
+    private skillOptions?: SkillOptions
     private readonly dir?: string
 
-    constructor(
-        dir?: string,
-        historyStore?: HistoryStore,
-        agentLife: AgentLife = createMemoryAgentLife(),
-    ) {
+    constructor(dir?: string) {
         this.dir = dir
-        this.historyStore = historyStore
-        this.agentLife = agentLife
     }
 
-    store(store: HistoryStore): this {
-        this.historyStore = store
+    /**
+     * Configure persistence adapters.
+     * Pass one `Persistence` to share across history, pending, and liveness, or
+     * pass `{ history?, pending?, life? }` to configure them independently.
+     */
+    persistence(config: PersistenceConfig): this {
+        if (isPersistence(config)) {
+            this.historyPersistence = config
+            this.pendingPersistence = config
+            this.lifePersistence = config
+        } else {
+            if (config.history !== undefined) this.historyPersistence = config.history
+            if (config.pending !== undefined) this.pendingPersistence = config.pending
+            if (config.life !== undefined) this.lifePersistence = config.life
+        }
         return this
     }
 
-    life(life: AgentLife): this {
-        this.agentLife = life
+    /** Configure the per-session lock adapter (defaults to an in-process per-session mutex). */
+    lock(lock: SessionLock): this {
+        this.sessionLock = lock
         return this
     }
 
-    skill(skill?: ManagerOptions["skill"]): this {
-        this.managerOptions = {...this.managerOptions, skill}
+    /** Configure lock-wait timeout in milliseconds for submit() (defaults to 5000ms). */
+    lockTimeout(timeoutMs: number): this {
+        if (!Number.isFinite(timeoutMs) || timeoutMs < 0) {
+            throw new RangeError(`Invalid lock timeout: ${timeoutMs}`)
+        }
+        this.lockTimeoutMs = timeoutMs
+        return this
+    }
+
+    /** Configure skill catalog loading options. */
+    skill(skill?: SkillOptions): this {
+        this.skillOptions = skill
         return this
     }
 
     build(): SessionManager {
-        if (!this.historyStore) {
-            if (!this.dir) {
-                throw new Error('A directory is required when no custom HistoryStore is configured')
-            }
-            this.historyStore = {
-                ...createFileBasedHistoryAppendLoader(this.dir),
-                ...createMemoryPendingStore(),
-            }
+        let history = this.historyPersistence
+        let pending = this.pendingPersistence
+        if (!history || !pending) {
+            const fallback = this.dir ? createFilePersistence(this.dir) : createMemoryPersistence()
+            history ??= fallback
+            pending ??= fallback
         }
-        return buildManager(this.historyStore, this.agentLife, this.managerOptions)
+
+        const store = createSessionStoreFromPersistence(
+            history === pending ? history : {history, pending},
+        )
+        const life = createAgentLifeFromPersistence(this.lifePersistence ?? createMemoryPersistence())
+        const getCatalog = this.skillOptions
+            ? () => loadSkills(this.skillOptions!)
+            : async (): Promise<SkillCatalog> => ({skills: [], warnings: []})
+
+        return new SessionManager(
+            store,
+            life,
+            async (id, options, skills, credentials) => {
+                const [{CreateOhMyPiAgent}, events] = await Promise.all([
+                    import("./agent/oh-my-pi/index.ts"),
+                    store.load_history_from_store(id),
+                ])
+                return CreateOhMyPiAgent(id, options, skills, credentials, events)
+            },
+            getCatalog,
+            {
+                lock: this.sessionLock ?? createMemorySessionLock(),
+                lockTimeoutMs: this.lockTimeoutMs,
+            },
+        )
     }
 }
 
 export const createManagerBuilder = (dir?: string): ManagerBuilder => new ManagerBuilder(dir)
-
-function buildManager(store: HistoryStore, life: AgentLife, options?: ManagerOptions): SessionManager {
-    const getCatalog = options?.skill
-        ? () => loadSkills(options.skill!)
-        : async (): Promise<SkillCatalog> => ({skills: [], warnings: []})
-    return new SessionManager(store, life, async (id, options, skills, credentials) => {
-        const history = await store.load_history_from_store(id)
-        return CreateOhMyPiAgent(id, options, skills, credentials, history)
-    }, getCatalog)
-}

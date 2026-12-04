@@ -24,7 +24,12 @@ export abstract class AbstractAgent implements AgentCore {
     private disposal?: Promise<void>
     private readonly skillIndex: ReadonlyMap<string, AgentSkill>
 
-    protected constructor(protected readonly id: string, private readonly skills: readonly AgentSkill[] = []) {
+    protected readonly id: string
+    private readonly skills: readonly AgentSkill[]
+
+    protected constructor(id: string, skills: readonly AgentSkill[] = []) {
+        this.id = id
+        this.skills = skills
         this.skillIndex = createSkillIndex(skills)
     }
 

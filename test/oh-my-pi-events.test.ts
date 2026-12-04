@@ -94,7 +94,25 @@ test("Pi retry events share the enclosing run and preserve the attempt outcome",
     assert.deepEqual(retry.payload, {attempt: 2, maxAttempts: 3, delayMs: 500, error: {message: "busy"}})
     assert.deepEqual(result.payload, {attempt: 2, success: false, error: {message: "unavailable"}})
     assert.equal(ended?.type, "run.ended")
+    assert.deepEqual(ended.payload, {status: "failed", error: {message: "unavailable"}})
     assert.deepEqual(dispose(), [])
+})
+
+test("Pi failed tool executions populate payload.error alongside result", () => {
+    const {convert} = toEvents("session")
+    convert({type: "agent_start"})
+    convert({type: "turn_start"})
+    const [ended] = convert({
+        type: "tool_execution_end",
+        toolCallId: "call-1",
+        toolName: "bash",
+        isError: true,
+        result: {content: [{type: "text", text: "exit code 1"}]},
+    })
+    assert.ok(ended?.type === "tool.execution.ended")
+    assert.equal(ended.payload.status, "failed")
+    assert.deepEqual(ended.payload.error, {message: "exit code 1"})
+    assert.deepEqual(ended.payload.result, {content: [{type: "text", text: "exit code 1"}]})
 })
 
 test("Pi compaction retains its original scope and correlates manual and automatic results", () => {

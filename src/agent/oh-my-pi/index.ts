@@ -1,7 +1,7 @@
 import type {MCPManager} from "@oh-my-pi/pi-coding-agent/mcp/manager"
 import type {AgentSession} from "@oh-my-pi/pi-coding-agent/session/agent-session"
 import {USER_INTERRUPT_LABEL} from "@oh-my-pi/pi-coding-agent/session/messages"
-import {createAgentSession} from "@oh-my-pi/pi-coding-agent/sdk"
+import {AgentRegistry, createAgentSession} from "@oh-my-pi/pi-coding-agent/sdk"
 import type {AgentEvent, AgentOptions, AgentSkill, TurnCredentials, UserInput, UserOperation} from "../../model.ts"
 import {AbstractAgent, type AgentCore} from "../core.ts"
 import {applyTurnConfig} from "./config.ts"
@@ -21,6 +21,7 @@ export async function CreateOhMyPiAgent(
         cwd: options.cwd,
         settings: createOhMyPiSettings(),
         sessionManager: createOhMyPiSessionManager(options.cwd, history),
+        agentRegistry: new AgentRegistry(),
         enableMCP: false,
         skills: skills.map(toOhMyPiSkill),
     })
@@ -41,13 +42,18 @@ class OhMyPiAgent extends AbstractAgent {
     private unsubscribeCore?: () => void
     private readonly unsubscribeInputMarkerHook: () => void
 
+    private readonly core: AgentSession
+    private readonly mcpManager: MCPManager | undefined
+
     constructor(
         id: string,
-        private readonly core: AgentSession,
-        private readonly mcpManager: MCPManager | undefined,
+        core: AgentSession,
+        mcpManager: MCPManager | undefined,
         skills: readonly AgentSkill[],
     ) {
         super(id, skills)
+        this.core = core
+        this.mcpManager = mcpManager
         this.events = toEvents(id, rewriteOnly => captureCompaction(core.sessionManager, rewriteOnly), this.originalTexts)
         this.unsubscribeInputMarkerHook = core.agent.addBeforeModelCallHook((_signal, context) => {
             stripInputMarkersFromContext(context)
@@ -112,6 +118,10 @@ class OhMyPiAgent extends AbstractAgent {
 
             case "user-resume":
                 await this.core.resume()
+                return
+
+            case "user-setting-override":
+                await applyTurnConfig(this.core, input.setting, input.credentials)
                 return
         }
     }
