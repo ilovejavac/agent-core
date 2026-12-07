@@ -79,7 +79,7 @@ class OhMyPiAgent extends AbstractAgent {
     }
 
     override waitForEnd(): Promise<void> {
-        return this.core.waitForIdle()
+        return this.core.waitForRunEnd()
     }
 
     protected override async doDispose(): Promise<void> {
@@ -101,6 +101,9 @@ class OhMyPiAgent extends AbstractAgent {
     ): Promise<void> {
         const {id, prompt} = associateInput(text, originalText, this.originalTexts)
         try {
+            if (mode === "steer" && (this.core.isStreaming || this.core.isRunActive)) {
+                this.clearPendingContinuations()
+            }
             await this.core.prompt(prompt, {
                 streamingBehavior: mode === "followup" ? "followUp" : mode,
                 throwOnDrop: true,
@@ -112,9 +115,16 @@ class OhMyPiAgent extends AbstractAgent {
         }
     }
 
+    private clearPendingContinuations(): void {
+        this.core.asyncJobManager?.cancelAll()
+        this.core.asyncJobManager?.evictCompletedJobs()
+        this.core.yieldQueue.clear()
+    }
+
     protected override async handleControlInput(input: Exclude<UserOperation, UserInput>): Promise<void> {
         switch (input.kind) {
             case "user-interrupt":
+                this.clearPendingContinuations()
                 await this.core.abort({reason: USER_INTERRUPT_LABEL})
                 return
 

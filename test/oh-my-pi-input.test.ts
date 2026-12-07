@@ -220,3 +220,164 @@ test("legacy message events without originalText still restore their content", (
     const text = Array.isArray(content) ? content.find(part => part.type === "text")?.text : content
     assert.equal(text, "legacy prompt")
 })
+
+test("agent core defaults unspecified user-input mode to steer", async () => {
+    const agent = new InputCaptureAgent([])
+    await agent.handleInput({kind: "user-input", prompt: "hello", attachments: [], mentions: []}, options)
+    assert.deepEqual(agent.received, [{renderedText: "hello", originalText: "hello", mode: "steer"}])
+})
+
+test("mid-tool steer finishes foreground bash without auto-backgrounding, cancelled run, or post-reply wakeup", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "agent-core-omp-steer-"))
+    try {
+        const agentOptions: AgentOptions = {
+            cwd,
+            setting: {
+                revision: 1, protocol: "openai-responses", model: "gpt-5",
+                contextWindow: 200_000, maxTokens: 32_000, thinkingLevel: "none",
+            },
+        }
+        const agent = await CreateOhMyPiAgent("session-steer", agentOptions, [], {apiKey: "sk-test"})
+        const core = (agent as unknown as {core: AgentSession}).core
+        const usage = {
+            input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+            cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0},
+        }
+        const contexts: string[] = []
+        let modelCalls = 0
+        core.agent.streamFn = (model, context) => {
+            modelCalls += 1
+            contexts.push(JSON.stringify(context.messages))
+            const isFirst = modelCalls === 1
+            const message: AssistantMessage = {
+                role: "assistant",
+                content: isFirst
+                    ? [{
+                        type: "toolCall",
+                        id: "call_bash_1",
+                        name: "bash",
+                        arguments: {command: "sleep 0.25 && echo FOREGROUND_DONE"},
+                    }]
+                    : [{type: "text", text: "好的，我先停在这里"}],
+                api: model.api,
+                provider: model.provider,
+                model: model.id,
+                stopReason: isFirst ? "toolUse" : "stop",
+                timestamp: Date.now(),
+                usage,
+            }
+            const stream = createAssistantMessageEventStream()
+            stream.push({type: "start", partial: message})
+            stream.push({type: "done", reason: isFirst ? "toolUse" : "stop", message})
+            stream.end()
+            return stream
+        }
+
+        const events: AgentEvent[] = []
+        let steerPromise: Promise<void> | undefined
+        agent.subscribe(event => {
+            events.push(event)
+            if (event.type === "tool.execution.started" && event.payload.toolCallId === "call_bash_1" && !steerPromise) {
+                core.setTodoPhases([{
+                    name: "Old task",
+                    tasks: [{content: "Inspect old module", status: "in_progress"}],
+                }])
+                steerPromise = agent.handleInput(userInput("等一下", "steer"), agentOptions)
+            }
+        })
+
+        try {
+            await agent.handleInput(userInput("看下 docs 目录", "steer"), agentOptions)
+            assert.ok(steerPromise, "expected mid-tool steer to fire while bash was running")
+            await steerPromise
+            await agent.waitForEnd()
+            await Bun.sleep(300)
+
+            assert.equal(modelCalls, 2)
+            assert.equal(core.asyncJobManager?.getRunningJobs().length ?? 0, 0)
+            assert.deepEqual(core.getTodoPhases(), [{
+                name: "Old task",
+                tasks: [{content: "Inspect old module", status: "in_progress"}],
+            }])
+
+            const toolEnd = events.find(
+                (event): event is Extract<AgentEvent, {type: "tool.execution.ended"}> =>
+                    event.type === "tool.execution.ended" && event.payload.toolCallId === "call_bash_1",
+            )
+            assert.ok(toolEnd)
+            assert.equal(toolEnd.payload.status, "succeeded")
+            assert.match(JSON.stringify(toolEnd.payload.result), /FOREGROUND_DONE/)
+            assert.doesNotMatch(JSON.stringify(toolEnd.payload.result), /backgrounded|async-result/i)
+
+            assert.match(contexts[1] ?? "", /FOREGROUND_DONE/)
+            assert.match(contexts[1] ?? "", /等一下/)
+            assert.doesNotMatch(contexts.join("\n"), /Resume your work/i)
+
+            const runStarts = events.filter(event => event.type === "run.started")
+            const runEnds = events.filter(
+                (event): event is Extract<AgentEvent, {type: "run.ended"}> => event.type === "run.ended",
+            )
+            const runPauses = events.filter(event => event.type === "run.paused")
+            assert.equal(runStarts.length, 1)
+            assert.equal(runEnds.length, 1)
+            assert.equal(runPauses.length, 0)
+            assert.equal(runEnds[0]?.payload.status, "succeeded")
+            assert.equal(runEnds[0]?.runId, runStarts[0]?.runId)
+        } finally {
+            await agent.dispose()
+        }
+    } finally {
+        await rm(cwd, {recursive: true, force: true})
+    }
+})
+
+test("incomplete todos do not trigger stop-time continuation turns", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "agent-core-omp-todo-"))
+    try {
+        const agentOptions: AgentOptions = {
+            cwd,
+            setting: {
+                revision: 1, protocol: "openai-responses", model: "gpt-5",
+                contextWindow: 200_000, maxTokens: 32_000, thinkingLevel: "none",
+            },
+        }
+        const agent = await CreateOhMyPiAgent("session-todo", agentOptions, [], {apiKey: "sk-test"})
+        const core = (agent as unknown as {core: AgentSession}).core
+        let modelCalls = 0
+        core.agent.streamFn = model => {
+            modelCalls += 1
+            const message: AssistantMessage = {
+                role: "assistant",
+                content: [{type: "text", text: "done"}],
+                api: model.api,
+                provider: model.provider,
+                model: model.id,
+                stopReason: "stop",
+                timestamp: Date.now(),
+                usage: {
+                    input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+                    cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0},
+                },
+            }
+            const stream = createAssistantMessageEventStream()
+            stream.push({type: "start", partial: message})
+            stream.push({type: "done", reason: "stop", message})
+            stream.end()
+            return stream
+        }
+
+        try {
+            core.setTodoPhases([{
+                name: "Pending",
+                tasks: [{content: "Still incomplete", status: "pending"}],
+            }])
+            await agent.handleInput(userInput("停下吧", "steer"), agentOptions)
+            await agent.waitForEnd()
+            assert.equal(modelCalls, 1)
+        } finally {
+            await agent.dispose()
+        }
+    } finally {
+        await rm(cwd, {recursive: true, force: true})
+    }
+})

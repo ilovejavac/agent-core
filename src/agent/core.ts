@@ -45,7 +45,7 @@ export abstract class AbstractAgent implements AgentCore {
         if (input.kind === "user-input") {
             const originalText = input.prompt
             const renderedText = renderSkillPrompt(originalText, this.skills)
-            await this.sendUserInput(renderedText, originalText, input?.mode ?? "aside")
+            await this.sendUserInput(renderedText, originalText, input?.mode ?? "steer")
             return
         }
         await this.handleControlInput(input)
