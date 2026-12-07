@@ -71,8 +71,20 @@ export type PersistenceWriteResult = {
 }
 
 export interface Persistence {
-    /** Read the current value and version for `key`, or `undefined` if absent. */
+    /** Read the current value and version for `key` immediately, or `undefined` if absent. */
     read(key: string): Promise<PersistenceEntry | undefined>
+
+    /**
+     * Event-driven blocking read: if the current version of `key` differs from `afterVersion`
+     * (`null` meaning the key was previously absent), return the latest entry immediately
+     * (or `undefined` if the key is now absent). Otherwise suspend without polling until
+     * a mutation changes `key`'s version or `signal` aborts (returning `undefined` on abort).
+     */
+    waitAndRead(
+        key: string,
+        afterVersion: PersistenceVersion | null,
+        signal: AbortSignal,
+    ): Promise<PersistenceEntry | undefined>
 
     /**
      * Atomically and durably write `value` to `key`.
@@ -188,12 +200,44 @@ export interface ManagedAgentLife extends AgentLife {
     renew(id: string, ownerId: string, fencingToken?: number): Promise<boolean>
 }
 
+const PERSISTENCE_REQUIRED_METHODS = ["read", "waitAndRead", "write", "append"] as const
+const SPLIT_PERSISTENCE_KEYS = new Set<PropertyKey>(["history", "pending", "life"])
+
 export function isPersistence(value: unknown): value is Persistence {
     return typeof value === "object" &&
         value !== null &&
         typeof (value as Partial<Persistence>).read === "function" &&
+        typeof (value as Partial<Persistence>).waitAndRead === "function" &&
         typeof (value as Partial<Persistence>).write === "function" &&
         typeof (value as Partial<Persistence>).append === "function"
+}
+
+export function assertPersistence(value: unknown, label = "Persistence"): asserts value is Persistence {
+    if (typeof value !== "object" || value === null) {
+        throw new TypeError(`Invalid ${label} adapter: expected an object`)
+    }
+    for (const method of PERSISTENCE_REQUIRED_METHODS) {
+        if (typeof (value as Record<string, unknown>)[method] !== "function") {
+            throw new TypeError(`Invalid ${label} adapter: missing required method "${method}()"`)
+        }
+    }
+}
+
+export function isSplitPersistenceConfig(
+    value: unknown,
+): value is {history?: Persistence; pending?: Persistence; life?: Persistence} {
+    if (typeof value !== "object" || value === null) return false
+    const proto = Object.getPrototypeOf(value)
+    if (proto !== Object.prototype && proto !== null) return false
+    for (const method of PERSISTENCE_REQUIRED_METHODS) {
+        if (typeof (value as Record<string, unknown>)[method] === "function") {
+            return false
+        }
+    }
+    if (typeof (value as Record<string, unknown>).fence === "function") {
+        return false
+    }
+    return Reflect.ownKeys(value).every(key => SPLIT_PERSISTENCE_KEYS.has(key))
 }
 
 export function isManagedSessionStore(store: HistoryStore): store is ManagedSessionStore {

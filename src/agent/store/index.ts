@@ -1,6 +1,12 @@
 import {createHistoryStoreFromPersistence} from "./history-store.ts"
 import {createPendingStoreFromPersistence} from "./pending-store.ts"
-import {isPersistence, type ManagedSessionStore, type Persistence} from "./types.ts"
+import {
+    assertPersistence,
+    isPersistence,
+    isSplitPersistenceConfig,
+    type ManagedSessionStore,
+    type Persistence,
+} from "./types.ts"
 
 export * from "./types.ts"
 export * from "./errors.ts"
@@ -19,10 +25,23 @@ export {createAgentLifeFromPersistence} from "./agent-life.ts"
 
 export function createSessionStoreFromPersistence(
     config: Persistence | {history: Persistence; pending: Persistence},
-    options?: {pollIntervalMs?: number},
+    options?: {recheckIntervalMs?: number},
 ): ManagedSessionStore {
-    const historyPersistence = isPersistence(config) ? config : config.history
-    const pendingPersistence = isPersistence(config) ? config : config.pending
+    let historyPersistence: Persistence
+    let pendingPersistence: Persistence
+    if (isPersistence(config)) {
+        historyPersistence = config
+        pendingPersistence = config
+    } else if (isSplitPersistenceConfig(config)) {
+        assertPersistence(config.history, "history Persistence")
+        assertPersistence(config.pending, "pending Persistence")
+        historyPersistence = config.history
+        pendingPersistence = config.pending
+    } else {
+        assertPersistence(config, "Persistence")
+        historyPersistence = config
+        pendingPersistence = config
+    }
 
     const history = createHistoryStoreFromPersistence(historyPersistence)
     const pending = createPendingStoreFromPersistence(pendingPersistence, options)

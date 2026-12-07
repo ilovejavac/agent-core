@@ -55,6 +55,11 @@ Defined in `src/agent/store/types.ts`:
 ```ts
 export interface Persistence {
     read(key: string): Promise<PersistenceEntry | undefined>
+    waitAndRead(
+        key: string,
+        afterVersion: PersistenceVersion | null,
+        signal: AbortSignal,
+    ): Promise<PersistenceEntry | undefined>
     write(key: string, value: string, options?: PersistenceWriteOptions): Promise<PersistenceWriteResult>
     append(key: string, chunk: string, options?: PersistenceAppendOptions): Promise<PersistenceWriteResult>
     fence?(key: string, fencingToken: number, options?: {fenceKey?: string}): Promise<void>
@@ -69,12 +74,22 @@ export interface Persistence {
   - **Redis**: configured with appropriate persistence (`appendonly yes`, `appendfsync everysec`/`always`, or `WAIT` for replicated quorum) matching deployment durability requirements.
 - If a write or append rejects, callers assume the mutation was not durably accepted. Adapters must avoid leaving partially visible writes on error.
 
-### 2. Read Consistency (`read`)
+### 2. Read Consistency (`read`) and Event-Driven Blocking Read (`waitAndRead`)
 
-- Returns `undefined` when `key` does not exist.
-- When `key` exists (including an empty string `""`), returns `{ value, version, fencingToken? }`.
-- Must provide read-your-writes consistency (linearizable reads) with respect to completed `write` and `append` operations across all Pods.
-- Must never expose torn/half-written values from an in-progress `write`.
+- `read(key)` is always **non-blocking**:
+  - Returns `undefined` immediately when `key` does not exist.
+  - When `key` exists (including an empty string `""`), returns `{ value, version, fencingToken? }`.
+  - Must provide read-your-writes consistency (linearizable reads) with respect to completed `write` and `append` operations across all Pods.
+  - Must never expose torn/half-written values from an in-progress `write`.
+- `waitAndRead(key, afterVersion, signal)` is an **event-driven blocking read** (zero client-side polling in `agent-core`):
+  - `afterVersion: null` indicates the caller last observed `key` as absent (`undefined`); a string `afterVersion` indicates the caller last processed that exact version.
+  - If `(currentEntry ? currentEntry.version : null) !== afterVersion`, returns `currentEntry` immediately.
+  - Otherwise, suspends without polling until a committed `write` or non-empty `append` changes `key`'s version (returning the updated `PersistenceEntry`), or until `signal` aborts (returning `undefined`).
+  - Implementations **MUST NOT** return an entry whose version still equals `afterVersion` unless `signal.aborted` is `true` (`pending-store` enforces this fail-fast to prevent accidental tight loops).
+  - **Defense in depth against lost wakeups**:
+    - Distributed adapters (gRPC / Redis) **MUST** subscribe to the notification channel *before* checking the authoritative snapshot `(entry?.version ?? null) !== afterVersion`, re-verify the snapshot upon Pub/Sub reconnect, and optionally cap single-RPC wait times via `max_wait_ms` below L7 gateway idle limits.
+    - As a last-resort safety net, `pending-store` also attaches an `.unref()` watchdog timer (default `5_000` ms) and `AbortSignal` guard around each `waitAndRead` call: if a remote backend ever commits a write whose wake notification is completely lost (or if a custom adapter hangs ignoring `AbortSignal`), the stale wait is cancelled and `pending-store` performs a fresh `read(key)` snapshot check so messages can never stall indefinitely.
+  - For gRPC backends, `read` maps to a fast unary `Read` RPC with standard short deadlines, while `waitAndRead` maps to `WaitAndRead` (see `docs/persistence.proto`).
 
 ### 3. Atomic Write and Version-Based CAS (`write`)
 
@@ -157,6 +172,7 @@ export interface SessionLockLease {
   - `write`: writes to a fixed-length sibling temp file (`.tmp-<pid>-<uuid>` so long keys never hit `ENAMETOOLONG`), `fsync`, atomic `rename`, best-effort directory `fsync`.
   - `append`: stages appends into a fixed-length sibling temp file (copy-on-write via in-memory buffer for small files and `COPYFILE_FICLONE | COPYFILE_EXCL` for large files), calls `fsync`, and atomically `rename`s onto the target; an `fsync` failure never modifies the live file at any size.
   - Pending files live under `<dir>/pending/<encoded>.jsonl`; history files live under `<dir>/rollout-<encoded>.jsonl`.
+  - `waitAndRead` wakes on committed writes from file persistence adapters in the same process using the same resolved path.
 - **Lock**: `createMemorySessionLock()` provides an in-process FIFO per-session mutex with monotonic tokens, timeout, and abort cleanup.
 - **Restart behavior**: Pending and history files survive process restarts on disk; because the previous process is gone on restart, in-process mutex tokens start cleanly while invalid prior-generation pending records are ignored/removed on the next owner takeover.
 
@@ -168,6 +184,7 @@ Use a single Redis primary (or Redis Cluster with hash-tag keys `{session:<encod
   - Value & version hash: `{<fenceKey>}:kv:<key>` with fields `value`, `version` (integer counter).
   - Fence high-water key: `{<fenceKey>}:fence` storing integer `H`.
 - **`read(key)`**: Lua script reading `HGETALL` on kv hash + `GET` on fence key so `value`, `version`, and `fencingToken` come from one atomic snapshot.
+- **`waitAndRead(key, afterVersion, signal)`**: Subscribe to key notification channel, read snapshot (`read(key)`), and if `(entry?.version ?? null) !== afterVersion` return immediately; otherwise park on Pub/Sub wakeup (re-checking snapshot on Pub/Sub reconnect for self-healing) or resolve `undefined` on `signal` abort. `write` and non-empty `append` Lua scripts `PUBLISH` on commit.
 - **`write(key, value, { expectedVersion, fencingToken, fenceKey })`**: Lua script that:
   1. Checks `fencingToken >= currentFence` (else returns stale error + currentFence).
   2. Checks `expectedVersion` against `HGET version` (`null` requires key absent; string requires exact match; else returns conflict error + actualVersion).
@@ -255,6 +272,7 @@ Every custom `Persistence` and `SessionLock` adapter **MUST** pass the following
    - Higher token (`fencingToken = 3`) succeeds and advances the high-water mark to `3`.
 8. **Empty-chunk append**: `append(key, "", { fencingToken })` enforces and advances fencing without corrupting existing content.
 9. **Special keys**: keys produced by `historyStorageKey` and `pendingStorageKey` for special session IDs (`"../escape"`, `"@agent-core/close/uuid"`, uppercase/lowercase variants, 250-char IDs) round-trip independently without collision.
+10. **Event-driven `waitAndRead`**: returns immediately when `afterVersion` is stale, suspends without polling when `afterVersion` matches current state (`null` when absent or current `version` string when present), wakes immediately with the new entry upon `write` or non-empty `append`, and returns `undefined` cleanly on `AbortSignal` cancellation.
 
 ### `SessionLock` Conformance Checklist
 

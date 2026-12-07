@@ -62,6 +62,7 @@ test("lock timeout and persistence append failure reject as not-submitted withou
     // Append/write persistence failure also returns explicit not-submitted error and leaves no owner.
     const failingPersistence: Persistence = {
         async read() { return undefined },
+        async waitAndRead() { return undefined },
         async write() { throw new Error("disk full") },
         async append() { throw new Error("disk full") },
         async fence() {},

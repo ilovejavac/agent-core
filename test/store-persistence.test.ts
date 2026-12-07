@@ -371,7 +371,145 @@ for (const [label, createPersistence] of [
         assert.equal(finalEntry?.value, "replaced\n")
         assert.equal(await persistence.read("rollout-s1.jsonl"), undefined)
     })
+
+    test(`${label} persistence waitAndRead blocks without polling until version changes or signal aborts`, async t => {
+        const {persistence, cleanup} = await createPersistence()
+        t.after(cleanup)
+
+        // 1. Waiting on an absent key (afterVersion: null) suspends until write/append creates it.
+        const ac1 = new AbortController()
+        let createdResolved = false
+        const waitCreated = persistence.waitAndRead("pending/wait-1.jsonl", null, ac1.signal).then(entry => {
+            createdResolved = true
+            return entry
+        })
+        await new Promise(r => setTimeout(r, 40))
+        assert.equal(createdResolved, false)
+
+        const w1 = await persistence.append("pending/wait-1.jsonl", "first-line\n")
+        const entry1 = await waitCreated
+        assert.equal(createdResolved, true)
+        assert.equal(entry1?.value, "first-line\n")
+        assert.equal(entry1?.version, w1.version)
+
+        // 2. Stale afterVersion returns immediately without blocking.
+        const ac2 = new AbortController()
+        const immediate = await persistence.waitAndRead("pending/wait-1.jsonl", null, ac2.signal)
+        assert.equal(immediate?.version, w1.version)
+
+        // 3. Matching afterVersion suspends until subsequent append advances version.
+        const ac3 = new AbortController()
+        let updatedResolved = false
+        const waitUpdated = persistence.waitAndRead("pending/wait-1.jsonl", w1.version, ac3.signal).then(entry => {
+            updatedResolved = true
+            return entry
+        })
+        await new Promise(r => setTimeout(r, 40))
+        assert.equal(updatedResolved, false)
+
+        const w2 = await persistence.append("pending/wait-1.jsonl", "second-line\n")
+        const entry2 = await waitUpdated
+        assert.equal(updatedResolved, true)
+        assert.equal(entry2?.value, "first-line\nsecond-line\n")
+        assert.equal(entry2?.version, w2.version)
+
+        // 4. Aborting signal resolves undefined cleanly without throwing.
+        const ac4 = new AbortController()
+        const waitAborted = persistence.waitAndRead("pending/wait-1.jsonl", w2.version, ac4.signal)
+        setTimeout(() => ac4.abort(), 20)
+        assert.equal(await waitAborted, undefined)
+    })
 }
+
+test("file pending store waits without polling and wakes on writes from another local adapter", {timeout: 5_000}, async t => {
+    const dir = await mkdtemp(join(tmpdir(), "agent-core-zero-poll-"))
+    t.after(() => rm(dir, {recursive: true, force: true}))
+
+    const persistence = createFilePersistence(dir)
+    const store = createSessionStoreFromPersistence(persistence)
+    const writer = createSessionStoreFromPersistence(createFilePersistence(dir))
+    const owner = {generation: "gen-1", fencingToken: 1}
+
+    // Enqueue and consume initial message so pending/s1.jsonl has the preserved session-owner header.
+    await store.enqueueForNewOwner(sampleSubmission("s1", "initial"), owner)
+    const firstBatch = await store.recallForOwner("s1", owner)
+    assert.equal(firstBatch.length, 1)
+
+    let readOpens = 0
+    let statCalls = 0
+    const originalOpen = fsp.open
+    const originalStat = fsp.stat
+    fsp.open = (async (...args: Parameters<typeof fsp.open>) => {
+        if (args[1] === "r" && String(args[0]).includes("pending")) {
+            readOpens++
+        }
+        return originalOpen(...args)
+    }) as typeof fsp.open
+    fsp.stat = ((...args: Parameters<typeof fsp.stat>) => {
+        if (String(args[0]) === join(dir, pendingStorageKey("s1"))) statCalls++
+        return originalStat(...args)
+    }) as typeof fsp.stat
+
+    try {
+        const waitController = new AbortController()
+        const waitingBatch = store.waitAndRecallForOwner("s1", waitController.signal, owner)
+
+        // Wait 150ms (previously would have triggered ~6 file reads at 25ms polling interval).
+        await new Promise(r => setTimeout(r, 150))
+        const opensWhileIdle = readOpens
+        const statsWhileIdle = statCalls
+        assert.ok(opensWhileIdle <= 1, `expected at most 1 initial read open while idle, got ${opensWhileIdle}`)
+
+        // Confirm zero additional reads over another 100ms idle window.
+        await new Promise(r => setTimeout(r, 100))
+        assert.equal(readOpens, opensWhileIdle)
+        assert.equal(statCalls, statsWhileIdle)
+
+        // Enqueue follow-up message: blocked waitAndRecallForOwner wakes up immediately via event.
+        await writer.enqueueForActiveOwner(sampleSubmission("s1", "followup"), owner)
+        const secondBatch = await waitingBatch
+        assert.equal(secondBatch.length, 1)
+        assert.equal(
+            "operation" in secondBatch[0]! && secondBatch[0].operation.kind === "user-input"
+                ? secondBatch[0].operation.prompt
+                : "",
+            "followup",
+        )
+
+        // Subsequent idle wait cancelled on turn completion also does zero polling reads.
+        const cancelController = new AbortController()
+        const cancelledWait = store.waitAndRecallForOwner("s1", cancelController.signal, owner)
+        await new Promise(r => setTimeout(r, 80))
+        const opensBeforeAbort = readOpens
+        const statsBeforeAbort = statCalls
+        cancelController.abort()
+        assert.deepEqual(await cancelledWait, [])
+        assert.equal(readOpens, opensBeforeAbort)
+        assert.equal(statCalls, statsBeforeAbort)
+    } finally {
+        fsp.open = originalOpen
+        fsp.stat = originalStat
+    }
+})
+
+test("pending store fails fast if a custom Persistence.waitAndRead returns unchanged version without aborting", async () => {
+    const brokenAdapter = {
+        async read() {
+            return {value: "{\"kind\":\"session-owner\",\"generation\":\"g1\",\"fencingToken\":1}\n", version: "v1"}
+        },
+        async waitAndRead() {
+            return {value: "{\"kind\":\"session-owner\",\"generation\":\"g1\",\"fencingToken\":1}\n", version: "v1"}
+        },
+        async write() { return {version: "v2"} },
+        async append() { return {version: "v2"} },
+    }
+    const store = createSessionStoreFromPersistence(brokenAdapter)
+    const ac = new AbortController()
+    await assert.rejects(
+        () => store.waitAndRecallForOwner("s1", ac.signal, {generation: "g1", fencingToken: 1}),
+        /returned unchanged version v1 without aborting/,
+    )
+})
 
 test("file persistence rejects path traversal keys and survives restart under pending/", async t => {
     const dir = await mkdtemp(join(tmpdir(), "agent-core-file-restart-"))
@@ -431,4 +569,79 @@ test("file persistence maintains version and append consistency across >64 keys 
     const entry0 = await persistence.read("pending/session-0.jsonl")
     assert.equal(entry0?.value, "line-0-a\nline-0-b\n")
     assert.equal(entry0?.version, appended0.version)
+})
+
+test("file persistence wakes waiters across symlinked and real directory paths in both directions", async t => {
+    const parentDir = await mkdtemp(join(tmpdir(), "agent-core-symlink-wait-"))
+    t.after(() => rm(parentDir, {recursive: true, force: true}))
+
+    const realDir = join(parentDir, "real-data")
+    const symlinkDir = join(parentDir, "symlink-data")
+    await fsp.mkdir(realDir, {recursive: true})
+    await fsp.symlink(realDir, symlinkDir, "dir")
+
+    const realPersistence = createFilePersistence(realDir)
+    const symlinkPersistence = createFilePersistence(symlinkDir)
+
+    // 1. Wait on symlink path before pending/ exists, write via real path -> wakes immediately!
+    const ac1 = new AbortController()
+    const waitViaSymlink = symlinkPersistence.waitAndRead("pending/sym-1.jsonl", null, ac1.signal)
+    await new Promise(r => setTimeout(r, 20))
+    const w1 = await realPersistence.append("pending/sym-1.jsonl", "from-real\n")
+    const e1 = await waitViaSymlink
+    assert.equal(e1?.value, "from-real\n")
+    assert.ok(e1?.version.endsWith(w1.version.slice(w1.version.indexOf(":"))))
+
+    // 2. Wait on real path for next version, append via symlink path -> wakes immediately!
+    const currentReal = await realPersistence.read("pending/sym-1.jsonl")
+    assert.ok(currentReal)
+    const ac2 = new AbortController()
+    const waitViaReal = realPersistence.waitAndRead("pending/sym-1.jsonl", currentReal.version, ac2.signal)
+    await new Promise(r => setTimeout(r, 20))
+    await symlinkPersistence.append("pending/sym-1.jsonl", "from-symlink\n")
+    const e2 = await waitViaReal
+    assert.equal(e2?.value, "from-real\nfrom-symlink\n")
+})
+
+test("pending store recovers via watchdog when waitAndRead drops notifications or ignores AbortSignal", async () => {
+    const base = createMemoryPersistence()
+    const dropNotificationsPersistence = {
+        read: (key: string) => base.read(key),
+        // Simulate worst-case remote backend fault: commit succeeds, notification is lost,
+        // and the hung stream does not even resolve on AbortSignal.
+        waitAndRead: () => new Promise<undefined>(() => {}),
+        write: (key: string, value: string, options?: Parameters<typeof base.write>[2]) => base.write(key, value, options),
+        append: (key: string, chunk: string, options?: Parameters<typeof base.append>[2]) => base.append(key, chunk, options),
+    }
+
+    const store = createSessionStoreFromPersistence(dropNotificationsPersistence, {recheckIntervalMs: 40})
+    const owner = {generation: "gen-1", fencingToken: 1}
+
+    await store.enqueueForNewOwner(sampleSubmission("s-watchdog", "initial"), owner)
+    assert.equal((await store.recallForOwner("s-watchdog", owner)).length, 1)
+
+    // Start waiting while queue has only header; waitAndRead hangs silently.
+    const waitController = new AbortController()
+    const waiting = store.waitAndRecallForOwner("s-watchdog", waitController.signal, owner)
+    await new Promise(r => setTimeout(r, 15))
+
+    // Commit a new message whose push notification is completely lost.
+    await store.enqueueForActiveOwner(sampleSubmission("s-watchdog", "recovered-after-lost-notify"), owner)
+
+    // Watchdog cancels the hung waitAndRead and recovers the message via authoritative read()!
+    const recovered = await waiting
+    assert.equal(recovered.length, 1)
+    assert.equal(
+        "operation" in recovered[0]! && recovered[0].operation.kind === "user-input"
+            ? recovered[0].operation.prompt
+            : "",
+        "recovered-after-lost-notify",
+    )
+
+    // Caller aborting signal also unblocks immediately even when waitAndRead ignores AbortSignal.
+    const abortController = new AbortController()
+    const hungWait = store.waitAndRecallForOwner("s-watchdog", abortController.signal, owner)
+    await new Promise(r => setTimeout(r, 10))
+    abortController.abort()
+    assert.deepEqual(await hungWait, [])
 })

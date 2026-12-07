@@ -1,9 +1,9 @@
 import {randomUUID} from "node:crypto"
 import {constants as fsConstants} from "node:fs"
 import fsp, {type FileHandle} from "node:fs/promises"
-import {dirname, join, resolve, sep} from "node:path"
+import {basename, dirname, join, resolve, sep} from "node:path"
 import {PersistenceConflictError} from "./errors.ts"
-import {advanceFence, assertNotStale, validateFencingToken} from "./keys.ts"
+import {advanceFence, assertNotStale, createKeyWaiters, validateFencingToken} from "./keys.ts"
 import type {
     Persistence,
     PersistenceAppendOptions,
@@ -22,6 +22,7 @@ type FileKeyState = {
 
 const MEMCACHE_APPEND_MAX_BYTES = 256 * 1024 // 256 KiB: cache buffer in RAM; larger files use COPYFILE_FICLONE
 const MAX_CACHED_BUFFERS = 64 // Bound total cached file buffers across historical sessions (<= 16 MiB)
+const fileWaiters = createKeyWaiters()
 
 function resolvePersistencePath(rootDir: string, key: string): string {
     if (key.length === 0 || key.includes("\0") || key.includes("\\") || key.startsWith("/")) {
@@ -56,6 +57,48 @@ async function syncDirectoryBestEffort(dir: string): Promise<void> {
 
 function formatStatSignature(stats: {ino: bigint; size: bigint; mtimeNs: bigint}): string {
     return `${stats.ino}:${stats.size}:${stats.mtimeNs}`
+}
+
+const MAX_SYMLINK_HOPS = 40
+
+/**
+ * Resolve symlinks along `targetPath` even when leaf files or parent directories
+ * do not exist yet (including dangling symlinks), so multiple `FilePersistence`
+ * instances referencing the same physical directory via symlinks share identical waiter keys.
+ */
+async function resolveCanonicalWaitKey(targetPath: string): Promise<string> {
+    const missingSegments: string[] = []
+    let current = resolve(targetPath)
+    let symlinkHops = 0
+
+    while (true) {
+        try {
+            const realExisting = await fsp.realpath(current)
+            return missingSegments.length === 0
+                ? realExisting
+                : join(realExisting, ...missingSegments.reverse())
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+                throw error
+            }
+            if (symlinkHops < MAX_SYMLINK_HOPS) {
+                try {
+                    const linkTarget = await fsp.readlink(current)
+                    symlinkHops++
+                    current = resolve(dirname(current), linkTarget)
+                    continue
+                } catch {
+                    // Not a symlink (truly missing path segment); walk up to parent.
+                }
+            }
+            const parent = dirname(current)
+            if (parent === current) {
+                return resolve(targetPath)
+            }
+            missingSegments.push(basename(current))
+            current = parent
+        }
+    }
 }
 
 /**
@@ -144,6 +187,42 @@ export function createFilePersistence(rootDir: string): Persistence {
         }
     }
 
+    async function readEntryUnlocked(key: string, filename: string): Promise<PersistenceEntry | undefined> {
+        const state = getKeyState(key)
+        let handle: FileHandle | undefined
+        try {
+            handle = await fsp.open(filename, "r")
+            const [rawBuffer, stats] = await Promise.all([
+                handle.readFile(),
+                handle.stat({bigint: true}),
+            ])
+            const value = rawBuffer.toString("utf8")
+            const sig = formatStatSignature(stats)
+            if (state.knownStat !== sig || state.version === undefined) {
+                state.seq++
+                state.knownStat = sig
+                state.version = `${state.seq}:${sig}`
+            }
+            setCachedBuffer(key, state, rawBuffer)
+            const fenceScope = keyFenceMap.get(key) ?? key
+            return {
+                value,
+                version: state.version,
+                fencingToken: fences.get(fenceScope),
+            }
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+                state.knownStat = undefined
+                state.version = undefined
+                setCachedBuffer(key, state, undefined)
+                return undefined
+            }
+            throw error
+        } finally {
+            await handle?.close().catch(() => undefined)
+        }
+    }
+
     async function commitStagedWrite(
         dir: string,
         filename: string,
@@ -174,41 +253,47 @@ export function createFilePersistence(rootDir: string): Persistence {
     return {
         async read(key: string): Promise<PersistenceEntry | undefined> {
             const filename = resolvePersistencePath(normalizedRoot, key)
-            return runSerialized(key, undefined, async () => {
-                const state = getKeyState(key)
-                let handle: FileHandle | undefined
-                try {
-                    handle = await fsp.open(filename, "r")
-                    const [rawBuffer, stats] = await Promise.all([
-                        handle.readFile(),
-                        handle.stat({bigint: true}),
-                    ])
-                    const value = rawBuffer.toString("utf8")
-                    const sig = formatStatSignature(stats)
-                    if (state.knownStat !== sig || state.version === undefined) {
-                        state.seq++
-                        state.knownStat = sig
-                        state.version = `${state.seq}:${sig}`
+            return runSerialized(key, undefined, () => readEntryUnlocked(key, filename))
+        },
+
+        async waitAndRead(
+            key: string,
+            afterVersion: PersistenceVersion | null,
+            signal: AbortSignal,
+        ): Promise<PersistenceEntry | undefined> {
+            const filename = resolvePersistencePath(normalizedRoot, key)
+            if (signal.aborted) return undefined
+
+            while (!signal.aborted) {
+                const outcome = await runSerialized(key, undefined, async () => {
+                    if (signal.aborted) {
+                        return {ready: true as const, entry: undefined}
                     }
-                    setCachedBuffer(key, state, rawBuffer)
-                    const fenceScope = keyFenceMap.get(key) ?? key
-                    return {
-                        value,
-                        version: state.version,
-                        fencingToken: fences.get(fenceScope),
+                    const waitKey = await resolveCanonicalWaitKey(filename)
+                    const stopWaiting = new AbortController()
+                    const waitPromise = fileWaiters.wait(waitKey, AbortSignal.any([signal, stopWaiting.signal]))
+                    let waiting = false
+                    try {
+                        const version = await readStatAndVersion(key, filename)
+                        if ((version ?? null) !== afterVersion && !signal.aborted) {
+                            const entry = await readEntryUnlocked(key, filename)
+                            if ((entry?.version ?? null) !== afterVersion) {
+                                return {ready: true as const, entry}
+                            }
+                        }
+                        waiting = true
+                        return {ready: false as const, waitPromise}
+                    } finally {
+                        if (!waiting) stopWaiting.abort()
                     }
-                } catch (error) {
-                    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-                        state.knownStat = undefined
-                        state.version = undefined
-                        setCachedBuffer(key, state, undefined)
-                        return undefined
-                    }
-                    throw error
-                } finally {
-                    await handle?.close().catch(() => undefined)
+                })
+
+                if (outcome.ready) {
+                    return signal.aborted ? undefined : outcome.entry
                 }
-            })
+                await outcome.waitPromise
+            }
+            return undefined
         },
 
         async write(key: string, value: string, options?: PersistenceWriteOptions): Promise<PersistenceWriteResult> {
@@ -246,6 +331,8 @@ export function createFilePersistence(rootDir: string): Persistence {
                 state.version = `${state.seq}:${committedSig}`
                 setCachedBuffer(key, state, payloadBuffer)
                 advanceFence(fences, fenceKey, options?.fencingToken)
+                const notifyKey = await resolveCanonicalWaitKey(filename).catch(() => filename)
+                fileWaiters.notify(notifyKey)
                 return {version: state.version}
             })
         },
@@ -329,6 +416,8 @@ export function createFilePersistence(rootDir: string): Persistence {
                 state.version = `${state.seq}:${committedSig}`
                 setCachedBuffer(key, state, nextCachedBuffer)
                 advanceFence(fences, fenceKey, options?.fencingToken)
+                const notifyKey = await resolveCanonicalWaitKey(filename).catch(() => filename)
+                fileWaiters.notify(notifyKey)
                 return {version: state.version}
             })
         },

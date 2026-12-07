@@ -5,12 +5,14 @@ import {
     SessionLockTimeoutError,
     StaleFencingTokenError,
     SubmissionError,
+    assertPersistence,
     createAgentLifeFromPersistence,
     createFilePersistence,
     createMemoryPersistence,
     createMemorySessionLock,
     createSessionStoreFromPersistence,
     isPersistence,
+    isSplitPersistenceConfig,
     type Persistence,
     type PersistenceAppendOptions,
     type PersistenceConfig,
@@ -77,10 +79,22 @@ class ManagerBuilder {
             this.historyPersistence = config
             this.pendingPersistence = config
             this.lifePersistence = config
-        } else {
-            if (config.history !== undefined) this.historyPersistence = config.history
-            if (config.pending !== undefined) this.pendingPersistence = config.pending
-            if (config.life !== undefined) this.lifePersistence = config.life
+            return this
+        }
+        if (!isSplitPersistenceConfig(config)) {
+            assertPersistence(config, "Persistence")
+        }
+        if (config.history !== undefined) {
+            assertPersistence(config.history, "history Persistence")
+            this.historyPersistence = config.history
+        }
+        if (config.pending !== undefined) {
+            assertPersistence(config.pending, "pending Persistence")
+            this.pendingPersistence = config.pending
+        }
+        if (config.life !== undefined) {
+            assertPersistence(config.life, "life Persistence")
+            this.lifePersistence = config.life
         }
         return this
     }

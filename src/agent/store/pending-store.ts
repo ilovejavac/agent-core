@@ -1,17 +1,50 @@
 import type {Submission} from "../../model.ts"
 import {PersistenceConflictError, StaleFencingTokenError} from "./errors.ts"
 import {applyFence, pendingStorageKey, repairIncompleteTail, sessionFenceKey} from "./keys.ts"
-import type {
-    FinalPendingInspection,
-    HistoryStore,
-    OwnerContext,
-    PendingMessage,
-    Persistence,
-    SessionCloseRequest,
-    SessionCloseResult,
+import {
+    assertPersistence,
+    type FinalPendingInspection,
+    type HistoryStore,
+    type OwnerContext,
+    type PendingMessage,
+    type Persistence,
+    type PersistenceEntry,
+    type PersistenceVersion,
+    type SessionCloseRequest,
+    type SessionCloseResult,
 } from "./types.ts"
 
-const DEFAULT_PENDING_POLL_INTERVAL_MS = 25
+const DEFAULT_WAIT_RECHECK_MS = 5_000
+
+function waitWithAbortGuard<T>(promise: Promise<T>, signal: AbortSignal): Promise<T | undefined> {
+    if (signal.aborted) {
+        void promise.catch(() => undefined)
+        return Promise.resolve(undefined)
+    }
+    return new Promise<T | undefined>((resolve, reject) => {
+        let settled = false
+        const onAbort = () => {
+            if (settled) return
+            settled = true
+            resolve(undefined)
+        }
+        signal.addEventListener("abort", onAbort, {once: true})
+        promise.then(
+            value => {
+                if (settled) return
+                settled = true
+                signal.removeEventListener("abort", onAbort)
+                resolve(value)
+            },
+            error => {
+                signal.removeEventListener("abort", onAbort)
+                if (settled) return
+                settled = true
+                reject(error)
+            },
+        )
+    })
+}
 
 type StoredPendingHeader = {
     kind: "session-owner"
@@ -56,7 +89,7 @@ function parsePendingLines(raw: string): ParsedPendingState {
 
 export function createPendingStoreFromPersistence(
     persistence: Persistence,
-    options?: {pollIntervalMs?: number},
+    options?: {recheckIntervalMs?: number},
 ): Pick<
     HistoryStore,
     | "submit_pending_messages"
@@ -81,31 +114,84 @@ export function createPendingStoreFromPersistence(
         nowMs: number,
     ): Promise<FinalPendingInspection>
 } {
-    const pollIntervalMs = options?.pollIntervalMs ?? DEFAULT_PENDING_POLL_INTERVAL_MS
-    const waiters = new Map<string, Set<() => void>>()
+    assertPersistence(persistence, "pending Persistence")
+    const recheckIntervalMs = options?.recheckIntervalMs ?? DEFAULT_WAIT_RECHECK_MS
+    if (!Number.isFinite(recheckIntervalMs) || recheckIntervalMs <= 0) {
+        throw new RangeError(`Invalid pending wait recheckIntervalMs: ${recheckIntervalMs}`)
+    }
     const cleanKeys = new Set<string>()
 
-    function notifyWaiters(id: string): void {
-        const set = waiters.get(id)
-        if (!set || set.size === 0) return
-        for (const wake of [...set]) {
-            wake()
-        }
-    }
-
-    async function drainMatching(id: string, owner?: OwnerContext): Promise<PendingMessage[]> {
+    async function drainMatching(
+        id: string,
+        owner?: OwnerContext,
+        signal?: AbortSignal,
+    ): Promise<PendingMessage[]> {
+        if (signal?.aborted) return []
         const key = pendingStorageKey(id)
         const fenceKey = sessionFenceKey(id)
+        let afterVersion: PersistenceVersion | null | undefined = undefined
 
         while (true) {
-            const entry = await persistence.read(key)
+            if (signal?.aborted) return []
+
+            let entry: PersistenceEntry | undefined
+            if (afterVersion === undefined) {
+                entry = await persistence.read(key)
+            } else {
+                let watchdogTimedOut = false
+                const watchdog = new AbortController()
+                let watchdogTimer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => {
+                    watchdogTimedOut = true
+                    watchdog.abort()
+                }, recheckIntervalMs)
+                watchdogTimer.unref?.()
+
+                const waitSignal = AbortSignal.any([signal!, watchdog.signal])
+                try {
+                    entry = await waitWithAbortGuard(
+                        persistence.waitAndRead(key, afterVersion, waitSignal),
+                        waitSignal,
+                    )
+                } finally {
+                    if (watchdogTimer !== undefined) {
+                        clearTimeout(watchdogTimer)
+                        watchdogTimer = undefined
+                    }
+                }
+
+                if (signal?.aborted) return []
+                if (watchdogTimedOut) {
+                    afterVersion = undefined
+                    continue
+                }
+            }
+
+            if (signal?.aborted) return []
+
             if (owner !== undefined && entry?.fencingToken !== undefined && owner.fencingToken < entry.fencingToken) {
                 throw new StaleFencingTokenError(key, owner.fencingToken, entry.fencingToken)
             }
-            if (!entry || entry.value.length === 0) return []
+
+            if (afterVersion !== undefined) {
+                const currentVersion = entry ? entry.version : null
+                if (currentVersion === afterVersion) {
+                    throw new Error(
+                        `Persistence.waitAndRead("${key}") returned unchanged version ${String(afterVersion)} without aborting`,
+                    )
+                }
+            }
+
+            if (!entry || entry.value.length === 0) {
+                if (!signal) return []
+                afterVersion = entry ? entry.version : null
+                continue
+            }
+
             const parsed = parsePendingLines(entry.value)
             if (parsed.records.length === 0 && !parsed.hasIncompleteTail) {
-                return []
+                if (!signal) return []
+                afterVersion = entry.version
+                continue
             }
 
             const matching: PendingMessage[] = []
@@ -122,57 +208,22 @@ export function createPendingStoreFromPersistence(
             const nextValue = preservedHeader ? `${JSON.stringify(preservedHeader)}\n` : ""
 
             try {
-                await persistence.write(key, nextValue, {
+                const writeResult = await persistence.write(key, nextValue, {
                     expectedVersion: entry.version,
                     fencingToken: owner?.fencingToken,
                     fenceKey: owner !== undefined ? fenceKey : undefined,
                 })
-                return matching
+                if (matching.length > 0 || !signal) {
+                    return matching
+                }
+                afterVersion = writeResult.version
             } catch (error) {
-                if (error instanceof PersistenceConflictError) continue
+                if (error instanceof PersistenceConflictError) {
+                    afterVersion = undefined
+                    continue
+                }
                 throw error
             }
-        }
-    }
-
-    async function waitAndDrain(id: string, signal: AbortSignal, owner?: OwnerContext): Promise<PendingMessage[]> {
-        if (signal.aborted) return []
-
-        while (true) {
-            const batch = await drainMatching(id, owner)
-            if (batch.length > 0 || signal.aborted) return batch
-
-            await new Promise<void>(resolve => {
-                let done = false
-                let timer: ReturnType<typeof setTimeout> | undefined
-
-                const finish = () => {
-                    if (done) return
-                    done = true
-                    if (timer !== undefined) {
-                        clearTimeout(timer)
-                        timer = undefined
-                    }
-                    signal.removeEventListener("abort", finish)
-                    const set = waiters.get(id)
-                    if (set) {
-                        set.delete(finish)
-                        if (set.size === 0) waiters.delete(id)
-                    }
-                    resolve()
-                }
-
-                let set = waiters.get(id)
-                if (!set) {
-                    set = new Set()
-                    waiters.set(id, set)
-                }
-                set.add(finish)
-                signal.addEventListener("abort", finish, {once: true})
-                timer = setTimeout(finish, pollIntervalMs)
-            })
-
-            if (signal.aborted) return []
         }
     }
 
@@ -207,7 +258,6 @@ export function createPendingStoreFromPersistence(
                         fenceKey,
                     })
                     cleanKeys.add(key)
-                    notifyWaiters(id)
                     return
                 } catch (error) {
                     if (error instanceof PersistenceConflictError) continue
@@ -251,7 +301,6 @@ export function createPendingStoreFromPersistence(
                 fencingToken,
                 fenceKey,
             })
-            notifyWaiters(id)
         },
 
         async enqueueControl(message: SessionCloseRequest | SessionCloseResult): Promise<void> {
@@ -262,7 +311,6 @@ export function createPendingStoreFromPersistence(
                 message,
             }
             await persistence.append(key, `${JSON.stringify(record)}\n`)
-            notifyWaiters(id)
         },
 
         async peekPending(id: string, activeGeneration?: string | null): Promise<Submission[]> {
@@ -296,7 +344,6 @@ export function createPendingStoreFromPersistence(
             const key = pendingStorageKey(id)
             const record: StoredPendingRecord = {message}
             await persistence.append(key, `${JSON.stringify(record)}\n`)
-            notifyWaiters(id)
         },
 
         async recall_pending_messages(id: string): Promise<PendingMessage[]> {
@@ -304,7 +351,7 @@ export function createPendingStoreFromPersistence(
         },
 
         async wait_and_recall_pending_messages(id: string, signal: AbortSignal): Promise<PendingMessage[]> {
-            return waitAndDrain(id, signal, undefined)
+            return drainMatching(id, undefined, signal)
         },
 
         async recallForOwner(id: string, owner?: OwnerContext): Promise<PendingMessage[]> {
@@ -312,7 +359,7 @@ export function createPendingStoreFromPersistence(
         },
 
         async waitAndRecallForOwner(id: string, signal: AbortSignal, owner?: OwnerContext): Promise<PendingMessage[]> {
-            return waitAndDrain(id, signal, owner)
+            return drainMatching(id, owner, signal)
         },
 
         async inspectFinalPending(
@@ -383,7 +430,6 @@ export function createPendingStoreFromPersistence(
                         fencingToken: owner.fencingToken,
                         fenceKey,
                     })
-                    if (keepSubmissions) notifyWaiters(id)
                     return {
                         submissions: keepSubmissions ? submissions : [],
                         closeRequests,

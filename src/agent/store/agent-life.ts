@@ -1,6 +1,6 @@
 import {PersistenceConflictError, StaleFencingTokenError} from "./errors.ts"
 import {nowMs, validateFencingToken} from "./keys.ts"
-import {DEFAULT_LIFE_TTL_MS, type ManagedAgentLife, type Persistence} from "./types.ts"
+import {assertPersistence, DEFAULT_LIFE_TTL_MS, type ManagedAgentLife, type Persistence} from "./types.ts"
 
 const LIFE_ACTIVE_STORAGE_KEY = "life/active.json"
 
@@ -65,6 +65,7 @@ export function createAgentLifeFromPersistence(
     persistence: Persistence,
     options?: {ttlMs?: number},
 ): ManagedAgentLife {
+    assertPersistence(persistence, "life Persistence")
     const ttlMs = options?.ttlMs ?? DEFAULT_LIFE_TTL_MS
     if (!Number.isFinite(ttlMs) || ttlMs <= 0) {
         throw new RangeError(`Invalid life ttlMs: ${ttlMs}`)

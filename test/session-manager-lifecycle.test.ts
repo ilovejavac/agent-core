@@ -121,6 +121,7 @@ test("submit arriving after empty final recall blocks until disposal, history fl
 
     const persistence: Persistence = {
         read: key => basePersistence.read(key),
+        waitAndRead: (key, afterVersion, signal) => basePersistence.waitAndRead(key, afterVersion, signal),
         fence: basePersistence.fence ? (key, token, opts) => basePersistence.fence!(key, token, opts) : undefined,
         async write(key, value, options) {
             if (key.startsWith("pending/") && value.includes("after-shutdown")) {
@@ -527,6 +528,7 @@ test("custom lock release() failure after durable enqueue does not fail submit()
         failNextRelease = true
         const brokenPersistence: Persistence = {
             async read() { return undefined },
+            async waitAndRead() { return undefined },
             async write() { throw new Error("write boom") },
             async append() { throw new Error("append boom") },
             async fence() {},

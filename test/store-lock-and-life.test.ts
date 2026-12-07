@@ -227,4 +227,38 @@ test("manager builder composes local defaults and combined or separate persisten
         () => splitStore.recallForOwner("s-split", {generation: "g2", fencingToken: 2}),
         StaleFencingTokenError,
     )
+
+    // Legacy or malformed Persistence adapters missing waitAndRead() fail explicitly
+    // instead of being silently ignored as empty { history?, pending?, life? } configs!
+    const legacyObjectAdapter = {
+        async read() { return undefined },
+        async write() { return {version: "1"} },
+        async append() { return {version: "1"} },
+    }
+    class LegacyClassAdapter {
+        async read() { return undefined }
+        async write() { return {version: "1"} }
+        async append() { return {version: "1"} }
+    }
+
+    assert.throws(
+        () => createManagerBuilder().persistence(legacyObjectAdapter as unknown as Parameters<ReturnType<typeof createManagerBuilder>["persistence"]>[0]),
+        /missing required method "waitAndRead\(\)"/,
+    )
+    assert.throws(
+        () => createManagerBuilder().persistence(new LegacyClassAdapter() as unknown as Parameters<ReturnType<typeof createManagerBuilder>["persistence"]>[0]),
+        /missing required method "waitAndRead\(\)"/,
+    )
+    assert.throws(
+        () => createManagerBuilder().persistence({pending: legacyObjectAdapter as unknown as typeof combined}),
+        /Invalid pending Persistence adapter: missing required method "waitAndRead\(\)"/,
+    )
+    assert.throws(
+        () => createManagerBuilder().persistence({typoKey: combined} as unknown as Parameters<ReturnType<typeof createManagerBuilder>["persistence"]>[0]),
+        TypeError,
+    )
+    assert.throws(
+        () => createSessionStoreFromPersistence(legacyObjectAdapter as unknown as typeof combined),
+        /missing required method "waitAndRead\(\)"/,
+    )
 })

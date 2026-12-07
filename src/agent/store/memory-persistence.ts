@@ -1,5 +1,5 @@
 import {PersistenceConflictError} from "./errors.ts"
-import {advanceFence, assertNotStale} from "./keys.ts"
+import {advanceFence, assertNotStale, createKeyWaiters} from "./keys.ts"
 import type {
     Persistence,
     PersistenceAppendOptions,
@@ -17,17 +17,38 @@ export function createMemoryPersistence(): Persistence {
     const entries = new Map<string, {value: string; seq: number; version: PersistenceVersion}>()
     const keyFenceMap = new Map<string, string>()
     const fences = new Map<string, number>()
+    const keyWaiters = createKeyWaiters()
+
+    function readSnapshot(key: string): PersistenceEntry | undefined {
+        const entry = entries.get(key)
+        if (!entry) return undefined
+        const fenceScope = keyFenceMap.get(key) ?? key
+        return {
+            value: entry.value,
+            version: entry.version,
+            fencingToken: fences.get(fenceScope),
+        }
+    }
 
     return {
         async read(key: string): Promise<PersistenceEntry | undefined> {
-            const entry = entries.get(key)
-            if (!entry) return undefined
-            const fenceScope = keyFenceMap.get(key) ?? key
-            return {
-                value: entry.value,
-                version: entry.version,
-                fencingToken: fences.get(fenceScope),
+            return readSnapshot(key)
+        },
+
+        async waitAndRead(
+            key: string,
+            afterVersion: PersistenceVersion | null,
+            signal: AbortSignal,
+        ): Promise<PersistenceEntry | undefined> {
+            while (!signal.aborted) {
+                const entry = readSnapshot(key)
+                const currentVersion = entry ? entry.version : null
+                if (currentVersion !== afterVersion) {
+                    return entry
+                }
+                await keyWaiters.wait(key, signal)
             }
+            return undefined
         },
 
         async write(key: string, value: string, options?: PersistenceWriteOptions): Promise<PersistenceWriteResult> {
@@ -50,6 +71,7 @@ export function createMemoryPersistence(): Persistence {
             const version = String(seq)
             entries.set(key, {value, seq, version})
             advanceFence(fences, fenceKey, options?.fencingToken)
+            keyWaiters.notify(key)
             return {version}
         },
 
@@ -72,6 +94,7 @@ export function createMemoryPersistence(): Persistence {
                 version,
             })
             advanceFence(fences, fenceKey, options?.fencingToken)
+            keyWaiters.notify(key)
             return {version}
         },
 

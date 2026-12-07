@@ -1,6 +1,6 @@
 import type {AgentEvent} from "../../event.ts"
 import {applyFence, historyStorageKey, repairIncompleteTail, sessionFenceKey} from "./keys.ts"
-import type {HistoryStore, Persistence} from "./types.ts"
+import {assertPersistence, type HistoryStore, type Persistence} from "./types.ts"
 
 export function createHistoryStoreFromPersistence(
     persistence: Persistence,
@@ -8,6 +8,7 @@ export function createHistoryStoreFromPersistence(
     appendHistoryFenced(id: string, event: AgentEvent, fencingToken?: number): Promise<void>
     fenceHistory(id: string, fencingToken: number): Promise<void>
 } {
+    assertPersistence(persistence, "history Persistence")
     const cleanKeys = new Set<string>()
     const appendQueues = new Map<string, Promise<void>>()
 

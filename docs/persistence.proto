@@ -1,0 +1,178 @@
+syntax = "proto3";
+
+package agentcore.persistence.v1;
+
+option java_multiple_files = true;
+option java_package = "com.centlu.agentcore.persistence.v1";
+option java_outer_classname = "PersistenceProto";
+
+// Durable UTF-8 key-value/append storage service backing @centlu/agent-core's `Persistence` interface.
+//
+// Contract highlights for Kotlin / Go server implementations:
+// 1. Keys are case-sensitive UTF-8 logical identifiers (e.g. "rollout-<id>.jsonl", "pending/<id>.jsonl", "life/active.json").
+// 2. Every committed Write and non-empty Append MUST produce a strictly new `version` string (no ABA reuse).
+// 3. Monotonic fencing: for `scope = fence_key ?? key`, let H be the highest accepted `fencing_token` (0 if none).
+//    - If `fencing_token < H`, reject with `StaleFence { current_fencing_token = H }` without mutating data or version.
+//    - If `fencing_token >= H` and the operation succeeds, atomically persist `H = max(H, fencing_token)`.
+// 4. Optimistic CAS conflicts (`CasConflict`) and stale fencing (`StaleFence`) are returned as typed union variants
+//    so normal concurrency control does not pollute gRPC 5xx/error metrics or require trailer reflection.
+//    Transport/storage failures should return standard gRPC status codes (INVALID_ARGUMENT, UNAVAILABLE, INTERNAL, CANCELLED).
+service PersistenceService {
+  // Non-blocking linearizable snapshot read (`Persistence.read`).
+  // Recommended client deadline: short timeout (e.g. 3s - 5s).
+  rpc Read(ReadRequest) returns (ReadResponse);
+
+  // Event-driven blocking read (`Persistence.waitAndRead`).
+  //
+  // Mandatory race-free server algorithm (Kotlin / Go):
+  // 1. Subscribe FIRST: register the local/cross-Pod listener (e.g. Redis Pub/Sub / NATS / PG LISTEN)
+  //    for `key` BEFORE querying storage so a concurrent Write/Append cannot slip into the gap.
+  // 2. Verify snapshot: read authoritative storage for `key`. Let `current_version` be `entry.version`
+  //    if `key` exists, or unset (`null`) if absent. If `current_version != request.after_version`,
+  //    unregister the listener and return `WaitAndReadResponse { entry }` immediately.
+  // 3. Self-heal on broker reconnect: if the internal cross-Pod Pub/Sub connection drops and reconnects
+  //    while suspended, immediately re-run step 2 so notifications dropped during broker failover are caught.
+  // 4. Suspend until:
+  //    * listener fires -> re-read authoritative `entry`, verify version changed, and return `{ entry }`;
+  //    * `request.max_wait_ms` (if > 0) elapses -> return `{ timed_out = true }` cleanly before L7 proxy
+  //      idle timeouts (e.g. Envoy/ALB 60s), allowing the client adapter to re-issue `WaitAndRead`;
+  //    * client cancels the gRPC call (`ctx.Done()` in Go / coroutine cancellation in grpc-kotlin) ->
+  //      unregister listener and abort with `CANCELLED` (mapped to `undefined` when `signal.aborted`).
+  rpc WaitAndRead(WaitAndReadRequest) returns (WaitAndReadResponse);
+
+  // Atomic full-value replacement with optional CAS precondition and fencing (`Persistence.write`).
+  rpc Write(WriteRequest) returns (WriteResponse);
+
+  // Atomic UTF-8 chunk append creating the key if absent (`Persistence.append`).
+  rpc Append(AppendRequest) returns (AppendResponse);
+
+  // Explicit fencing barrier advancing high-water `fencing_token` without altering stored value (`Persistence.fence`).
+  rpc Fence(FenceRequest) returns (FenceResponse);
+}
+
+message PersistenceEntry {
+  // Raw UTF-8 payload stored under `key` (may be empty string "" when key exists with empty content).
+  string value = 1;
+
+  // Opaque monotonic version token identifying this exact state for CAS writes and WaitAndRead.
+  string version = 2;
+
+  // Highest fencing token observed for this key's fence scope, if any (> 0).
+  optional int64 fencing_token = 3;
+}
+
+message CasConflict {
+  // Current version stored at `key`; unset when `key` does not currently exist.
+  optional string actual_version = 1;
+}
+
+message StaleFence {
+  // Current high-water fencing token recorded for the target fence scope.
+  int64 current_fencing_token = 1;
+}
+
+message ReadRequest {
+  string key = 1;
+}
+
+message ReadResponse {
+  // Unset when `key` does not exist (`undefined`); set when `key` exists (even if `entry.value == ""`).
+  optional PersistenceEntry entry = 1;
+}
+
+message WaitAndReadRequest {
+  string key = 1;
+
+  // Unset represents `afterVersion = null` (caller last observed `key` as absent).
+  // Set represents `afterVersion = "<version>"` (caller already processed this exact version).
+  optional string after_version = 2;
+
+  // Optional bounded server wait window in milliseconds (e.g. 25000ms under a 60s Envoy/ALB timeout).
+  // When elapsed without a version change, the server returns `WaitAndReadResponse { timed_out = true }`
+  // cleanly instead of holding an idle HTTP/2 stream past L7 gateway limits; the client gRPC adapter
+  // loops while `!signal.aborted`, which also re-verifies `after_version` against storage.
+  optional int64 max_wait_ms = 3;
+}
+
+message WaitAndReadResponse {
+  // Latest entry after version changed from `after_version` (unset if key transitioned from present to absent,
+  // or when `timed_out == true`).
+  optional PersistenceEntry entry = 1;
+
+  // `true` when `max_wait_ms` expired without any version change (client adapter should retry if `!signal.aborted`).
+  bool timed_out = 2;
+}
+
+message WriteRequest {
+  string key = 1;
+  string value = 2;
+
+  // Optional CAS precondition (`PersistenceWriteOptions.expectedVersion`):
+  // - Precondition unset: unconditional write (`expectedVersion: undefined`).
+  // - `must_not_exist = true`: create-only CAS (`expectedVersion: null`), succeeds only if `key` is absent.
+  // - `expected_version = v`: update CAS (`expectedVersion: v`), succeeds only if `key` exists with version `v`.
+  oneof precondition {
+    bool must_not_exist = 3;
+    string expected_version = 4;
+  }
+
+  // Optional positive safe integer fencing token (>= 1).
+  optional int64 fencing_token = 5;
+
+  // Optional logical fence scope shared across keys (e.g. "session/<encoded-id>"); defaults to `key` when unset.
+  optional string fence_key = 6;
+}
+
+message WriteResponse {
+  oneof result {
+    // New version token after durable write succeeded.
+    string version = 1;
+    // Maps to `PersistenceConflictError(key, expectedVersion, conflict.actual_version)`.
+    CasConflict conflict = 2;
+    // Maps to `StaleFencingTokenError(key, fencingToken, stale_fence.current_fencing_token)`.
+    StaleFence stale_fence = 3;
+  }
+}
+
+message AppendRequest {
+  string key = 1;
+
+  // UTF-8 bytes to append atomically. When `chunk == ""`, data is unchanged (and absent keys remain absent),
+  // while `fencing_token` validation and advancement are still enforced.
+  string chunk = 2;
+
+  // Optional positive safe integer fencing token (>= 1).
+  optional int64 fencing_token = 3;
+
+  // Optional logical fence scope shared across keys; defaults to `key` when unset.
+  optional string fence_key = 4;
+}
+
+message AppendResponse {
+  oneof result {
+    // New version token after durable append succeeded.
+    string version = 1;
+    // Maps to `StaleFencingTokenError(key, fencingToken, stale_fence.current_fencing_token)`.
+    StaleFence stale_fence = 2;
+  }
+}
+
+message FenceRequest {
+  string key = 1;
+
+  // Required positive safe integer fencing token (>= 1).
+  int64 fencing_token = 2;
+
+  // Optional logical fence scope shared across keys; defaults to `key` when unset.
+  optional string fence_key = 3;
+}
+
+message FenceOk {}
+
+message FenceResponse {
+  oneof result {
+    FenceOk ok = 1;
+    // Maps to `StaleFencingTokenError(key, fencingToken, stale_fence.current_fencing_token)`.
+    StaleFence stale_fence = 2;
+  }
+}

@@ -1,0 +1,104 @@
+syntax = "proto3";
+
+package agentcore.lock.v1;
+
+option java_multiple_files = true;
+option java_package = "com.centlu.agentcore.lock.v1";
+option java_outer_classname = "SessionLockProto";
+
+// Distributed per-session mutual exclusion and monotonic fencing token service
+// backing @centlu/agent-core's `SessionLock` interface.
+//
+// Contract highlights for Kotlin / Go server implementations:
+// 1. Per-session independence: locks for distinct `session_id` values MUST NOT block each other.
+// 2. Strictly monotonic `fencing_token`: every successful `Acquire` for a `session_id` (or globally)
+//    MUST issue an `int64` token (>= 1) strictly greater than all previously issued tokens, and MUST be
+//    persisted in the same durability domain as `PersistenceService` fences so a lock-server restart
+//    never resets tokens below already-persisted high-water marks.
+// 3. No ghost grants: if the client cancels the `Acquire` RPC (`ctx.Done()` in Go / coroutine cancellation
+//    in grpc-kotlin) or `timeout_ms` elapses before the lock is granted, the server MUST remove the waiter
+//    from the queue and MUST NOT grant the lock to that `lease_id` later.
+// 4. Crash recovery via lease TTL: granted leases expire automatically after `ttl_ms` unless renewed via
+//    `Renew` or released via `Release`.
+// 5. Owner-scoped idempotent release: `Release` deletes the active lock ONLY when `current.lease_id == request.lease_id`.
+//    Releasing an already-released or expired `lease_id` MUST succeed as a no-op (`released = false`) and
+//    MUST NEVER unlock a newer holder's lease.
+service SessionLockService {
+  // Acquire exclusive access to `session_id` (`SessionLock.acquire`).
+  // Event-driven wait on the server: suspends in FIFO/notify queue without client polling.
+  rpc Acquire(AcquireLockRequest) returns (AcquireLockResponse);
+
+  // Renew an active lease's TTL while held during long operations (e.g. agent disposal + history flush).
+  rpc Renew(RenewLockRequest) returns (RenewLockResponse);
+
+  // Idempotently release a held lease (`SessionLockLease.release`).
+  rpc Release(ReleaseLockRequest) returns (ReleaseLockResponse);
+}
+
+message AcquiredLease {
+  // Echoed client-generated (or server-assigned) unique lease identifier owning this lock acquisition.
+  string lease_id = 1;
+
+  // Strictly monotonically increasing positive safe integer (>= 1).
+  int64 fencing_token = 2;
+
+  // Effective lease TTL in milliseconds granted by the server (client typically renews every `ttl_ms / 3`).
+  int64 ttl_ms = 3;
+}
+
+message LockTimedOut {}
+
+message AcquireLockRequest {
+  // Target session identifier to lock exclusively.
+  string session_id = 1;
+
+  // Client-generated UUID uniquely identifying this acquisition attempt.
+  // Allows the client to safely issue a compensating `Release(session_id, lease_id)` if a local
+  // timeout/abort races with an in-flight `Acquire` response ("no ghost grants").
+  string lease_id = 2;
+
+  // Maximum wait time in milliseconds (`SessionLockAcquireOptions.timeoutMs`):
+  // - Unset: wait indefinitely until acquired or until the client cancels the gRPC call (`AbortSignal`).
+  // - `0`: non-blocking try-lock; return `timed_out` immediately if currently held.
+  // - `> 0`: wait up to `timeout_ms`; return `timed_out` if not acquired before deadline.
+  optional int64 timeout_ms = 3;
+
+  // Optional requested lease TTL in milliseconds for crash recovery (e.g. 30000ms default if unset).
+  optional int64 ttl_ms = 4;
+}
+
+message AcquireLockResponse {
+  oneof result {
+    AcquiredLease acquired = 1;
+    // Maps to `SessionLockTimeoutError(sessionId, timeoutMs)` without polluting gRPC 5xx metrics.
+    LockTimedOut timed_out = 2;
+  }
+}
+
+message RenewLockRequest {
+  string session_id = 1;
+  string lease_id = 2;
+
+  // Optional TTL extension in milliseconds (uses server default lease TTL when unset).
+  optional int64 ttl_ms = 3;
+}
+
+message RenewLockResponse {
+  // `true` if `lease_id` still owned `session_id` and its expiration was extended;
+  // `false` if ownership was already lost or released (client should stop renewing).
+  bool renewed = 1;
+
+  // Remaining/new lease TTL in milliseconds when `renewed == true`.
+  int64 ttl_ms = 2;
+}
+
+message ReleaseLockRequest {
+  string session_id = 1;
+  string lease_id = 2;
+}
+
+message ReleaseLockResponse {
+  // `true` if `lease_id` was the active holder and released the lock (waking the next queued waiter);
+  // `false` if already released/expired (still a successful idempotent return, never an error).
+  bool released = 1;
+}

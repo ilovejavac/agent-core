@@ -75,6 +75,48 @@ export function advanceFence(
     }
 }
 
+export function createKeyWaiters(): {
+    wait(key: string, signal: AbortSignal): Promise<void>
+    notify(key: string): void
+} {
+    const waiters = new Map<string, Set<() => void>>()
+
+    return {
+        notify(key: string): void {
+            const set = waiters.get(key)
+            if (!set || set.size === 0) return
+            for (const wake of [...set]) {
+                wake()
+            }
+        },
+
+        wait(key: string, signal: AbortSignal): Promise<void> {
+            return new Promise<void>(resolve => {
+                let settled = false
+                const finish = () => {
+                    if (settled) return
+                    settled = true
+                    signal.removeEventListener("abort", finish)
+                    const set = waiters.get(key)
+                    if (set) {
+                        set.delete(finish)
+                        if (set.size === 0) waiters.delete(key)
+                    }
+                    resolve()
+                }
+                let set = waiters.get(key)
+                if (!set) {
+                    set = new Set()
+                    waiters.set(key, set)
+                }
+                set.add(finish)
+                signal.addEventListener("abort", finish, {once: true})
+                if (signal.aborted) finish()
+            })
+        },
+    }
+}
+
 export async function applyFence(
     persistence: Persistence,
     key: string,
