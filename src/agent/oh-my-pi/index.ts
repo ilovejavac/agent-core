@@ -9,6 +9,7 @@ import {toEvents} from "./events.ts"
 import {captureCompaction} from "./history.ts"
 import {associateInput, stripInputMarkersFromContext} from "./input-marker.ts"
 import {applyMcpConfig} from "./mcp.ts"
+import {composeSystemPrompt, resolvePromptOptions, type PromptOptions} from "./prompt.ts"
 import {createOhMyPiSessionManager} from "./session.ts"
 import {createOhMyPiSettings} from "./settings.ts"
 import {toOhMyPiSkill} from "./skill.ts"
@@ -16,7 +17,9 @@ import {toOhMyPiSkill} from "./skill.ts"
 export async function CreateOhMyPiAgent(
     id: string, options: AgentOptions, skills: readonly AgentSkill[], credentials: TurnCredentials,
     history: readonly AgentEvent[] = [],
+    promptOptions?: PromptOptions,
 ): Promise<AgentCore> {
+    const resolvedPromptOptions = await resolvePromptOptions(promptOptions, options.cwd)
     const {session} = await createAgentSession({
         cwd: options.cwd,
         settings: createOhMyPiSettings(),
@@ -24,6 +27,9 @@ export async function CreateOhMyPiAgent(
         agentRegistry: new AgentRegistry(),
         enableMCP: false,
         skills: skills.map(toOhMyPiSkill),
+        ...(resolvedPromptOptions ? {
+            systemPrompt: (defaultPrompt: string[]) => composeSystemPrompt(defaultPrompt, resolvedPromptOptions),
+        } : {}),
     })
     try {
         await applyTurnConfig(session, options.setting, credentials)

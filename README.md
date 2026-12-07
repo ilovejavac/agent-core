@@ -43,8 +43,14 @@ const manager = createManagerBuilder("/absolute/path/to/data")
         skillsPath: "/absolute/path/to/skills",
         allowSkills: ["review", {"skill-a": "latest"}],
     })
+    .prompt({
+        replace: {path: "prompts/system.md"},
+        append: {path: "/etc/agent/extra-prompt.md"},
+    })
     .build()
 ```
+
+`prompt({replace, append})` configures the system prompt for every session created by the manager. A value can be prompt text or `{path: "..."}`; relative paths resolve against the session `cwd`, and absolute paths are read directly. When `replace` is omitted, the Oh My Pi default prompt remains. When both are provided, `replace` is used first and `append` follows it. The adapter reads only files explicitly supplied by the caller.
 
 `skillsPath` is normally an absolute readable directory. If it is missing or
 unreadable, the manager emits a warning and uses an empty catalog; if `skill`

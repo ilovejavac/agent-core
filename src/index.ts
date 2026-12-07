@@ -26,6 +26,7 @@ import {
     type SubmissionFailureReason,
 } from "./agent"
 import {loadSkills} from "./agent/skills.ts"
+import type {PromptOptions} from "./agent/oh-my-pi/prompt.ts"
 import {SessionManager} from "./session-manager.ts"
 
 export * from "./model.ts"
@@ -43,6 +44,7 @@ export type {
     SessionLockLease,
     SessionManager,
     SubmissionFailureReason,
+    PromptOptions,
 }
 export {
     PersistenceConflictError,
@@ -63,6 +65,7 @@ class ManagerBuilder {
     private sessionLock?: SessionLock
     private lockTimeoutMs = DEFAULT_LOCK_TIMEOUT_MS
     private skillOptions?: SkillOptions
+    private promptOptions?: PromptOptions
     private readonly dir?: string
 
     constructor(dir?: string) {
@@ -120,6 +123,12 @@ class ManagerBuilder {
         return this
     }
 
+    /** Configure the system prompt, replacing first and appending afterward. */
+    prompt(options?: PromptOptions): this {
+        this.promptOptions = options
+        return this
+    }
+
     build(): SessionManager {
         let history = this.historyPersistence
         let pending = this.pendingPersistence
@@ -145,7 +154,7 @@ class ManagerBuilder {
                     import("./agent/oh-my-pi/index.ts"),
                     store.load_history_from_store(id),
                 ])
-                return CreateOhMyPiAgent(id, options, skills, credentials, events)
+                return CreateOhMyPiAgent(id, options, skills, credentials, events, this.promptOptions)
             },
             getCatalog,
             {
