@@ -212,3 +212,99 @@ test("a stream function that resolves asynchronously still salvages", async () =
     assert.equal(settled.stopReason, "toolUse")
     cleanup()
 })
+
+const liveTools = [
+    {
+        name: "write",
+        parameters: {
+            type: "object",
+            properties: {path: {type: "string"}, content: {type: "string"}},
+            required: ["path", "content"],
+        },
+    },
+    {
+        name: "bash",
+        parameters: {
+            type: "object",
+            properties: {command: {type: "string"}},
+            required: ["command"],
+        },
+    },
+    {
+        name: "read",
+        parameters: {
+            type: "object",
+            properties: {path: {type: "string"}},
+            required: ["path"],
+        },
+    },
+]
+
+test("salvages the live <arg> multi-call spelling", () => {
+    const text = "<｜tool▁calls><｜tool▁call>write"
+        + "<arg>{\"path\":\"stat.js\",\"content\":\"const x = `y`;\"}</arg>"
+        + "<arg>{\"command\":\"bun stat.js\"}</arg></tool>"
+    const salvaged = salvageDsmlCalls(text, {tools: liveTools})
+    assert.deepEqual(args(salvaged?.calls), [
+        ["write", {path: "stat.js", content: "const x = `y`;"}],
+        ["bash", {command: "bun stat.js"}],
+    ])
+    assert.equal(salvaged?.text.trim(), "")
+})
+
+test("salvages the live <arg_value> spelling when the block never closes", () => {
+    const text = "<｜tool▁calls><｜tool▁call>bash<arg_value>{\"command\":\"echo hi\"}"
+    const salvaged = salvageDsmlCalls(text, {tools: liveTools})
+    assert.deepEqual(args(salvaged?.calls), [["bash", {command: "echo hi"}]])
+    assert.equal(salvaged?.text.trim(), "")
+})
+
+test("salvages a bare compact call left after a healed call", () => {
+    const text = "\n\nbash{\"command\":\"jq . blueprint.json\"}</tool▁calls▁end｜>"
+    const salvaged = salvageDsmlCalls(text, {tools: ["bash"]})
+    assert.deepEqual(args(salvaged?.calls), [["bash", {command: "jq . blueprint.json"}]])
+    assert.equal(salvaged?.text.trim(), "")
+})
+
+test("appends a second call to a turn that already carries one", () => {
+    const message = assistant([
+        {type: "toolCall", id: "call_1", name: "bash", arguments: {command: "first"}},
+        {type: "text", text: "\n\nbash{\"command\":\"second\"}</tool▁calls▁end｜>"},
+    ])
+    assert.equal(salvageAssistantMessage(message, {tools: ["bash"]}), true)
+    assert.deepEqual(message.content.map(block => block.type), ["toolCall", "toolCall"])
+    const second = message.content[1]!
+    assert.deepEqual(second.type === "toolCall" ? second.arguments : {}, {command: "second"})
+})
+
+test("does not duplicate a call that was already healed", () => {
+    const message = assistant([
+        {type: "toolCall", id: "call_1", name: "read", arguments: {path: "a.json"}},
+        {
+            type: "text",
+            text: "<｜DSML｜invoke name=\"read\">"
+                + "<｜DSML｜parameter name=\"path\" string=\"true\">a.json</｜DSML｜parameter>"
+                + "</｜DSML｜invoke>",
+        },
+    ])
+    assert.equal(salvageAssistantMessage(message, {tools: ["read"]}), false)
+})
+
+test("an opener with no name or arguments is not turned into a call", () => {
+    for (const text of ["<｜tool▁calls>", "<｜tool_calls><｜tool_call>", "<｜calls><｜tool_call>bash"]) {
+        assert.deepEqual(salvageDsmlCalls(text, {tools: ["bash"]})?.calls, [], text)
+    }
+})
+
+test("does not guess a tool for an unknown second argument block", () => {
+    const text = "<｜tool▁calls><｜tool▁call>write"
+        + "<arg>{\"path\":\"a\",\"content\":\"b\"}</arg>"
+        + "<arg>{\"mystery\":1}</arg></tool>"
+    assert.deepEqual(args(salvageDsmlCalls(text, {tools: liveTools})?.calls), [
+        ["write", {path: "a", content: "b"}],
+    ])
+})
+
+test("bare compact calls require the offered tool list", () => {
+    assert.equal(salvageDsmlCalls("bash{\"command\":\"echo hi\"}"), undefined)
+})
