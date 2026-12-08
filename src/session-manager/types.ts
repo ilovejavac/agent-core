@@ -1,4 +1,5 @@
 import type {AgentCore, TitleGenerator} from "../agent/core.ts"
+import {attachmentRequest, REQUEST_HEADER} from "../agent/oh-my-pi/attachment-template.ts"
 import type {
     PendingMessage,
     SessionCloseRequest,
@@ -43,14 +44,19 @@ function truncateCodePoints(text: string, maxChars: number): string {
 export function extractTitleInput(operation: UserOperation): string | undefined {
     if (operation.kind !== "user-input") return undefined
 
-    const trimmedPrompt = operation.prompt.trim()
+    const requestStart = `${REQUEST_HEADER}\n`
+    const request = attachmentRequest(operation.prompt) ?? (operation.prompt.startsWith(requestStart)
+        ? operation.prompt.slice(requestStart.length)
+        : operation.prompt)
+    const trimmedPrompt = request.trim()
     if (trimmedPrompt.length > 0) {
         return truncateCodePoints(trimmedPrompt, MAX_TITLE_INPUT_CHARS)
     }
 
     const fallbackLines: string[] = []
-    for (const attachment of operation.attachments) {
-        const label = attachment.detail.trim() || attachment.path.trim() || attachment.mime.trim()
+    const attachments = [...operation.attachments].sort((left, right) => left.index - right.index)
+    for (const attachment of attachments) {
+        const label = attachment.detail.trim() || attachment.name.trim() || attachment.path.trim() || attachment.mime.trim()
         if (label) fallbackLines.push(`附件: ${label}`)
     }
     for (const mention of operation.mentions) {

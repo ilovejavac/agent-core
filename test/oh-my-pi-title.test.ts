@@ -73,10 +73,23 @@ test("extractTitleInput trims prompt, truncates by code points, and falls back t
         extractTitleInput({
             kind: "user-input",
             prompt: "   ",
-            attachments: [{index: 0, path: "/tmp/heap.heapsnapshot", detail: "堆快照文件", mime: "application/octet-stream"}],
+            attachments: [{index: 0, name: "heap.heapsnapshot", path: "/tmp/heap.heapsnapshot", detail: "堆快照文件", mime: "application/octet-stream"}],
             mentions: [{name: "review", path: "/skills/review/SKILL.md"}],
         }),
         "附件: 堆快照文件\n提及: review",
+    )
+
+    assert.equal(
+        extractTitleInput({
+            kind: "user-input",
+            prompt: "",
+            attachments: [
+                {index: 1, name: "b.png", path: "/tmp/upload-2.png", detail: "", mime: "image/png"},
+                {index: 0, name: "Q1预算.xlsx", path: "/tmp/upload-1.xlsx", detail: "   ", mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"},
+            ],
+            mentions: [],
+        }),
+        "附件: Q1预算.xlsx\n附件: b.png",
     )
 
     assert.equal(

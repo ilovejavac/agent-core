@@ -2,19 +2,21 @@ import type {AgentEventDelivery} from "./event.ts"
 
 export type {AgentEvent} from "./event.ts"
 
+export type UserAttachment = {
+    index: number
+    path: string
+    detail: string
+    mime: string
+    name: string
+}
+
 export type UserInput = {
     kind: "user-input"
 
     mode?: 'steer' | 'followup' | 'aside'
     prompt: string
 
-    attachments: {
-        index: number,
-        name: string,
-        path: string,
-        detail: string,
-        mime: string
-    }[]
+    attachments: UserAttachment[]
 
     mentions: {
         name: string,

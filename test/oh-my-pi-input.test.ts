@@ -82,7 +82,7 @@ test("OMP requests bypass local prompt expansion and emit clean correlated input
     const skill: AgentSkill = {
         name: "review", path: "/skills/review/SKILL.md", description: "Review code", content: "Review instructions",
     }
-    const matchedText = "  [$review](/skills/review/SKILL.md)\ncheck\t "
+    const matchedText = "## My request:\n  [$review](/skills/review/SKILL.md)\ncheck\t "
     const localSyntaxText = "/local-command {{template}} \n\t"
     const cwd = await mkdtemp(join(tmpdir(), "agent-core-omp-input-"))
 
@@ -132,7 +132,8 @@ test("OMP requests bypass local prompt expansion and emit clean correlated input
             assert.deepEqual(userEvents.map(event =>
                 event.type === "message.ended" && event.payload.role === "user" ? event.payload.originalText : undefined),
             [matchedText, localSyntaxText])
-            assert.match(JSON.stringify(userEvents), /# User Request/)
+            assert.match(JSON.stringify(userEvents), /Review instructions\\n\\n---\\n\\n## My request:/)
+            assert.doesNotMatch(JSON.stringify(userEvents), /# User Request/)
             assert.doesNotMatch(JSON.stringify(userEvents), /agent-core-input:/)
         } finally {
             await agent.dispose()
