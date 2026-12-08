@@ -128,6 +128,48 @@ function requireEndpoint(registry: ModelRegistry, model: Model): void {
     }
 }
 
+const gatewayInputCache = new WeakMap<ModelRegistry, Map<string, ("text" | "image")[]>>()
+
+/**
+ * Capability fallback for a caller-supplied gateway model whose exact id is
+ * absent from the catalog. Look up the same vendor family instead of assuming
+ * text-only: `group/deepseek` has no exact row, while the DeepSeek family does
+ * contain image-capable chat models. Non-chat rows (notably the `web/deepseek`
+ * search entry, which has `supportsTools: false`) are never references.
+ */
+function gatewayInput(registry: ModelRegistry, modelId: string): ("text" | "image")[] {
+    const family = modelId.split("/").pop()?.trim().toLowerCase().split(/[-.:]/)[0]
+    if (!family) return ["text", "image"]
+    const perRegistry = gatewayInputCache.get(registry) ?? new Map<string, ("text" | "image")[]>()
+    gatewayInputCache.set(registry, perRegistry)
+    const cached = perRegistry.get(family)
+    if (cached) return [...cached]
+
+    const candidates = registry.getAll().filter(model => {
+        const kind = model.kind ?? "chat"
+        if (kind !== "chat" && kind !== "tiny") return false
+        if (model.api === "web-search") return false
+        return (
+            model.identity?.class === family
+            || model.id.toLowerCase().split(/[/._:-]/).includes(family)
+        )
+    })
+    // Weakest image-capable chat model in the family: cheapest, then smallest
+    // context, then smallest output budget. Its existence is what matters here;
+    // the gateway model inherits the multimodal input shape, not its limits.
+    const imageBaseline = candidates
+        .filter(model => model.input.includes("image"))
+        .sort((left, right) =>
+            (left.cost?.input ?? 0) - (right.cost?.input ?? 0)
+            || (left.contextWindow ?? 0) - (right.contextWindow ?? 0)
+            || (left.maxTokens ?? 0) - (right.maxTokens ?? 0))[0]
+    const input: ("text" | "image")[] = candidates.length === 0 || imageBaseline
+        ? ["text", "image"]
+        : ["text"]
+    perRegistry.set(family, input)
+    return [...input]
+}
+
 function registerGateway(
     registry: ModelRegistry,
     setting: TurnConfig,
@@ -137,6 +179,7 @@ function registerGateway(
     catalog?: Model,
 ): Model {
     const provider = `${GATEWAY_PROVIDER_PREFIX}${setting.protocol}`
+    const input = gatewayInput(registry, modelId)
     registry.registerProvider(provider, {
         api: setting.protocol,
         baseUrl,
@@ -144,12 +187,7 @@ function registerGateway(
         models: [{
             id: modelId,
             name: catalog?.name ?? modelId,
-            // Gateway models in this app are used for coding with image
-            // attachments; a catalog match may be missing or describe an
-            // unrelated text-only entry. Declare the capability the caller
-            // actually relies on rather than dropping images before they reach
-            // the provider.
-            input: ["text", "image"],
+            input,
             contextWindow: narrowerLimit(setting.contextWindow, catalog?.contextWindow),
             maxTokens: narrowerLimit(setting.maxTokens, catalog?.maxTokens),
             // A caller-provided gateway model is selected for tool use; never let
