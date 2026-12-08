@@ -103,6 +103,22 @@ test("a gateway model with an exact catalog row keeps the catalog's modality", a
     })
 })
 
+test("a group-prefixed gateway id uses its catalog suffix for modality", async () => {
+    await withSession(async session => {
+        await applyTurnConfig(session, {
+            ...base,
+            protocol: "openai-responses",
+            model: "group/deepseek-v4-pro",
+            baseurl: "https://gateway.invalid/v1",
+            apiKey: "sk-test",
+        })
+
+        // `deepseek-v4-pro` is a text-only catalog row; the `group/` prefix
+        // must not fall through to the family's multimodal baseline.
+        assert.deepEqual(session.model!.input, ["text"])
+    })
+})
+
 test("gateway limits never leave more output tokens than the context window", async () => {
     await withSession(async session => {
         await applyTurnConfig(session, {
