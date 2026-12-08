@@ -5,6 +5,7 @@ import {getLatestCompactionEntry, getOpenAiRemoteCompactionPayload} from "@oh-my
 import type {SessionEntry} from "@oh-my-pi/pi-coding-agent/session/session-entries"
 import type {SessionManager} from "@oh-my-pi/pi-coding-agent/session/session-manager"
 import {AgentSdk, type AgentEvent, type JsonValue, type Outcome} from "../../event.ts"
+import {isDsmlLeakNudge, neutralDsmlNudge} from "./dsml-nudge.ts"
 import {stripInputMarker} from "./input-marker.ts"
 import {repairToolArguments} from "./tool-argument-repair.ts"
 
@@ -200,7 +201,9 @@ export function restoreHistory(sessionManager: SessionManager, history: readonly
         if (role !== "assistant") {
             sessionManager.appendMessage({
                 role: role === "system" ? "developer" : "user",
-                content: content.filter(part => part.type === "image" || part.type === "text"),
+                content: content.filter(part => part.type === "image" || part.type === "text")
+                    .map(part => part.type === "text" && isDsmlLeakNudge(part.text)
+                        ? {...part, text: neutralDsmlNudge()} : part),
                 timestamp,
             })
             continue

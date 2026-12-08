@@ -54,7 +54,40 @@ export function resolveTurnModel(
         }
     }
 
-    return {model, baseUrl, apiKey}
+    return {model: withDeepseekStreamHealing(model), baseUrl, apiKey}
+}
+
+/** Model ids/names the DeepSeek DSML grammar belongs to. */
+const DEEPSEEK_MODEL_NAME = /deepseek|dsml/iu
+
+/**
+ * Give DeepSeek-class models the DSML stream healer when they are served
+ * through a custom gateway.
+ *
+ * `openai-responses` only heals leaked tool-call markup when
+ * `compat.streamMarkupHealingPattern` says which grammar to expect. Gateway
+ * models are registered from the caller's id alone (see {@link registerGateway}),
+ * so the compat ended up empty for a gateway-served `deepseek-*` model while the
+ * model's identity still said DeepSeek. omp then stripped the leaked envelope
+ * instead of healing it, saw a turn with no calls, and nudged the model with a
+ * prompt that spells out the envelope — which the model copied, producing more
+ * leaked markup on every later turn.
+ *
+ * Declaring the dialect lets the provider heal a well-formed envelope into a
+ * real call before the agent loop ever sees text.
+ */
+export function withDeepseekStreamHealing(model: Model): Model {
+    const deepseek = model.identity?.class === "deepseek"
+        || DEEPSEEK_MODEL_NAME.test(model.id)
+        || DEEPSEEK_MODEL_NAME.test(model.name)
+    if (!deepseek) return model
+    // `compat` is a per-api union in which only the OpenAI shapes carry the pattern.
+    const compat = model.compat as unknown as {streamMarkupHealingPattern?: string} | undefined
+    if (compat?.streamMarkupHealingPattern === "dsml") return model
+    return {
+        ...model,
+        compat: {...compat, streamMarkupHealingPattern: "dsml"} as unknown as Model["compat"],
+    }
 }
 
 export async function applyTurnConfig(

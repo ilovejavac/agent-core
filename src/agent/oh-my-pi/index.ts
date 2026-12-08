@@ -19,6 +19,7 @@ import {createOhMyPiSettings} from "./settings.ts"
 import {fillSkillPrompt, toOhMyPiSkill} from "./skill.ts"
 import {generateOhMyPiTitle} from "./title.ts"
 import {installToolArgumentRepair} from "./tool-argument-repair.ts"
+import {installDsmlNudgeNeutralizer} from "./dsml-nudge.ts"
 
 export {generateOhMyPiTitle}
 
@@ -56,6 +57,7 @@ class OhMyPiAgent extends AbstractAgent {
     private unsubscribeCore?: () => void
     private readonly unsubscribeInputMarkerHook: () => void
     private readonly unsubscribeToolArgumentRepair: () => void
+    private readonly unsubscribeDsmlNudgeNeutralizer: () => void
 
     private readonly core: AgentSession
     private readonly mcpManager: MCPManager | undefined
@@ -79,6 +81,7 @@ class OhMyPiAgent extends AbstractAgent {
             stripInputMarkersFromContext(context)
         })
         this.unsubscribeToolArgumentRepair = installToolArgumentRepair(core.agent)
+        this.unsubscribeDsmlNudgeNeutralizer = installDsmlNudgeNeutralizer(core.agent)
     }
 
     override async handleInput(input: UserOperation, options: AgentOptions): Promise<void> {
@@ -123,6 +126,7 @@ class OhMyPiAgent extends AbstractAgent {
             this.unsubscribeCore = undefined
             this.unsubscribeInputMarkerHook()
             this.unsubscribeToolArgumentRepair()
+            this.unsubscribeDsmlNudgeNeutralizer()
             this.originalTexts.clear()
             this.listeners.clear()
             await this.mcpManager?.disconnectAll()
