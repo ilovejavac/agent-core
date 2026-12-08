@@ -6,6 +6,7 @@ export type PromptSource = string | {path: string}
 export type PromptOptions = {
     replace?: PromptSource
     append?: PromptSource
+    title?: string
 }
 
 export type ResolvedPromptOptions = {

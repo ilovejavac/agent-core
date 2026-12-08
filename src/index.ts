@@ -160,6 +160,10 @@ class ManagerBuilder {
             {
                 lock: this.sessionLock ?? createMemorySessionLock(),
                 lockTimeoutMs: this.lockTimeoutMs,
+                titleGenerator: async (input, options, credentials) => {
+                    const {generateOhMyPiTitle} = await import("./agent/oh-my-pi/index.ts")
+                    return generateOhMyPiTitle(input, options, credentials, this.promptOptions?.title)
+                },
             },
         )
     }

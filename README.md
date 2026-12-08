@@ -30,6 +30,8 @@ Set `SubmitRequest.options.mcpJsonPath` to load a JSON file with an `mcpServers`
 
 `TurnConfig` contains serializable model settings. Pass the API key separately as `SubmitRequest.credentials.apiKey`; `SessionManager` removes credentials before writing the resulting `Submission` to `HistoryStore`.
 
+Set `SubmitRequest.title` to `true` on a `user-input` submission to generate a concise conversation title in parallel without delaying the session or writing any logs, events, or persistence records. `await manager.submit(request)` resolves immediately once the submission is enqueued and returns `{ title?: Promise<{ title?: string; error?: Error }> }`: the inner `title` promise runs a single standalone call with the turn's model/credentials and `low` thinking effort, and never rejects (surfacing failures via `error`). When `title` is omitted or `false`, `operation.kind !== "user-input"`, or the user input has neither text nor attachments/mentions, `submit()` returns `{}`.
+
 ## Session Skills
 
 Create a manager with the chainable builder. Unset persistence defaults to local file storage when `dir` is provided and local memory otherwise:
@@ -46,11 +48,12 @@ const manager = createManagerBuilder("/absolute/path/to/data")
     .prompt({
         replace: {path: "prompts/system.md"},
         append: {path: "/etc/agent/extra-prompt.md"},
+        title: "Generate a concise title in the user's language without quotes.",
     })
     .build()
 ```
 
-`prompt({replace, append})` configures the system prompt for every session created by the manager. A value can be prompt text or `{path: "..."}`; relative paths resolve against the session `cwd`, and absolute paths are read directly. When `replace` is omitted, the Oh My Pi default prompt remains. When both are provided, `replace` is used first and `append` follows it. The adapter reads only files explicitly supplied by the caller.
+`prompt({replace, append, title})` configures the system prompt for every session created by the manager and optionally overrides the built-in title generation prompt (`title`). `replace` and `append` can be prompt text or `{path: "..."}`; relative paths resolve against the session `cwd`, and absolute paths are read directly. When `replace` is omitted, the Oh My Pi default prompt remains. When both are provided, `replace` is used first and `append` follows it. When `title` is provided, non-empty text replaces the built-in title prompt used when `SubmitRequest.title` is `true`. The adapter reads only files explicitly supplied by the caller.
 
 `skillsPath` is normally an absolute readable directory. If it is missing or
 unreadable, the manager emits a warning and uses an empty catalog; if `skill`

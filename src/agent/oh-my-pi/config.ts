@@ -9,13 +9,20 @@ type RuntimeKey = {provider: string, apiKey: string, previous?: string}
 
 const runtimeKeys = new WeakMap<AgentSession, RuntimeKey>()
 
-export async function applyTurnConfig(
-    session: AgentSession, setting: TurnConfig, credentials: TurnCredentials,
-): Promise<void> {
-    const registry = session.modelRegistry
+export type ResolvedTurnModel = {
+    model: Model
+    baseUrl?: string
+    apiKey?: string
+}
+
+export function resolveTurnModel(
+    registry: ModelRegistry,
+    setting: TurnConfig,
+    credentials: TurnCredentials,
+): ResolvedTurnModel {
     const modelId = setting.model.trim()
-    const baseUrl = setting.baseurl?.trim()
-    const apiKey = credentials.apiKey?.trim()
+    const baseUrl = setting.baseurl?.trim() || undefined
+    const apiKey = credentials.apiKey?.trim() || undefined
     if (!modelId) throw new Error("模型名不能为空")
     if (baseUrl && (!apiKey || apiKey.startsWith("!"))) {
         throw new Error("自定义网关需要有效的 API Key")
@@ -30,20 +37,37 @@ export async function applyTurnConfig(
         throw new Error(`找不到与 ${setting.protocol}/${modelId} 匹配的模型`)
     }
 
+    let model = baseUrl
+        ? registerGateway(registry, setting, modelId, baseUrl, apiKey!,
+            pickCatalogModel(matching.length ? matching : candidates, modelId))
+        : apiKey
+            ? pickCatalogModel(matching, modelId)!
+            : pickTurnModel(matching, modelId, candidate => registry.hasConfiguredAuth(candidate))!
+
+    requireEndpoint(registry, model)
+
+    if (!baseUrl) {
+        model = {
+            ...model,
+            contextWindow: narrowerLimit(setting.contextWindow, model.contextWindow),
+            maxTokens: narrowerLimit(setting.maxTokens, model.maxTokens),
+        }
+    }
+
+    return {model, baseUrl, apiKey}
+}
+
+export async function applyTurnConfig(
+    session: AgentSession, setting: TurnConfig, credentials: TurnCredentials,
+): Promise<void> {
+    const registry = session.modelRegistry
     const keys = registry.authStorage.keys
     const previous = runtimeKeys.get(session)
     restoreRuntimeKey(registry, previous)
     runtimeKeys.delete(session)
 
     try {
-        let model = baseUrl
-            ? registerGateway(registry, setting, modelId, baseUrl, apiKey!,
-                pickCatalogModel(matching.length ? matching : candidates, modelId))
-            : apiKey
-                ? pickCatalogModel(matching, modelId)!
-                : pickTurnModel(matching, modelId, candidate => registry.hasConfiguredAuth(candidate))!
-
-        requireEndpoint(registry, model)
+        const {model, baseUrl, apiKey} = resolveTurnModel(registry, setting, credentials)
 
         if (!baseUrl && apiKey) {
             const priorKey = keys.source(model.provider)?.kind === "runtime"
@@ -52,13 +76,6 @@ export async function applyTurnConfig(
             runtimeKeys.set(session, {provider: model.provider, apiKey, previous: priorKey})
         }
 
-        if (!baseUrl) {
-            model = {
-                ...model,
-                contextWindow: narrowerLimit(setting.contextWindow, model.contextWindow),
-                maxTokens: narrowerLimit(setting.maxTokens, model.maxTokens),
-            }
-        }
         await session.setModelTemporary(model, thinkingLevels[setting.thinkingLevel])
         session.setSteeringMode("all", false)
     } catch (error) {

@@ -13,6 +13,9 @@ import {composeSystemPrompt, resolvePromptOptions, type PromptOptions} from "./p
 import {createOhMyPiSessionManager} from "./session.ts"
 import {createOhMyPiSettings} from "./settings.ts"
 import {toOhMyPiSkill} from "./skill.ts"
+import {generateOhMyPiTitle} from "./title.ts"
+
+export {generateOhMyPiTitle}
 
 export async function CreateOhMyPiAgent(
     id: string, options: AgentOptions, skills: readonly AgentSkill[], credentials: TurnCredentials,

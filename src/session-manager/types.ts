@@ -1,4 +1,4 @@
-import type {AgentCore} from "../agent/core.ts"
+import type {AgentCore, TitleGenerator} from "../agent/core.ts"
 import type {
     PendingMessage,
     SessionCloseRequest,
@@ -6,11 +6,14 @@ import type {
     SessionLockLease,
 } from "../agent"
 import type {AgentEventDelivery} from "../event.ts"
-import type {AgentOptions, AgentSkill, TurnCredentials} from "../model.ts"
+import type {AgentOptions, AgentSkill, TurnCredentials, UserOperation} from "../model.ts"
+
+export type {TitleGenerator}
 
 export const CLOSE_REPLY_PREFIX = "@agent-core/close/"
 export const REMOTE_CLOSE_TIMEOUT_MS = 30_000
 export const OWNER_CHECK_INTERVAL_MS = 500
+export const MAX_TITLE_INPUT_CHARS = 2_000
 
 export const nowMs = (): number => typeof Temporal !== "undefined"
     ? Temporal.Now.instant().epochMilliseconds
@@ -28,6 +31,34 @@ export type SessionManagerOptions = {
     lock?: SessionLock
     /** Maximum wait time in milliseconds for acquiring the session lock during submit() (default: 5000). */
     lockTimeoutMs?: number
+    /** Optional lightweight title generator invoked in the background when SubmitRequest.title is true. */
+    titleGenerator?: TitleGenerator
+}
+
+function truncateCodePoints(text: string, maxChars: number): string {
+    if (text.length <= maxChars) return text
+    return Array.from(text).slice(0, maxChars).join("")
+}
+
+export function extractTitleInput(operation: UserOperation): string | undefined {
+    if (operation.kind !== "user-input") return undefined
+
+    const trimmedPrompt = operation.prompt.trim()
+    if (trimmedPrompt.length > 0) {
+        return truncateCodePoints(trimmedPrompt, MAX_TITLE_INPUT_CHARS)
+    }
+
+    const fallbackLines: string[] = []
+    for (const attachment of operation.attachments) {
+        const label = attachment.detail.trim() || attachment.path.trim() || attachment.mime.trim()
+        if (label) fallbackLines.push(`附件: ${label}`)
+    }
+    for (const mention of operation.mentions) {
+        const label = mention.name.trim() || mention.path.trim()
+        if (label) fallbackLines.push(`提及: ${label}`)
+    }
+    if (fallbackLines.length === 0) return undefined
+    return truncateCodePoints(fallbackLines.join("\n"), MAX_TITLE_INPUT_CHARS)
 }
 
 export type SessionState = {

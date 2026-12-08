@@ -1,6 +1,12 @@
-import type {AgentOptions, AgentSkill, UserInput, UserOperation} from "../model.ts"
+import type {AgentOptions, AgentSkill, TitleResult, TurnCredentials, UserInput, UserOperation} from "../model.ts"
 import type {AgentEvent} from "../event.ts";
 import {createSkillIndex, renderSkillPrompt, skillIndexKey} from "./skills.ts"
+
+export type TitleGenerator = (
+    input: string,
+    options: AgentOptions,
+    credentials: TurnCredentials,
+) => Promise<TitleResult>
 
 export interface AgentCore {
     handleInput(input: UserOperation, options: AgentOptions): Promise<void>

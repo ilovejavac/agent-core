@@ -10,6 +10,7 @@ export type UserInput = {
 
     attachments: {
         index: number,
+        name: string,
         path: string,
         detail: string,
         mime: string
@@ -96,6 +97,16 @@ export type Submission = {
 
 export type SubmitRequest = Submission & {
     credentials: TurnCredentials
+    title?: boolean
+}
+
+export type TitleResult = {
+    title?: string
+    error?: Error
+}
+
+export type SubmitResult = {
+    title?: Promise<TitleResult>
 }
 
 export interface AgentEventListener {

@@ -20,7 +20,10 @@ import type {
     SkillCatalog,
     Submission,
     SubmitRequest,
+    SubmitResult,
+    TitleResult,
     TurnCredentials,
+    UserOperation,
 } from "./model.ts"
 import {ListenerRegistry} from "./session-manager/listener-registry.ts"
 import {closeRemoteSession, replyToCloseRequests} from "./session-manager/remote-close.ts"
@@ -36,15 +39,17 @@ import {
 } from "./session-manager/submit-helpers.ts"
 import {
     beginClose,
+    extractTitleInput,
     validateSessionId,
     waitForPromiseWithTimeout,
     type CoreAgentFactory,
     type ManagedSession,
     type SessionManagerOptions,
     type SessionState,
+    type TitleGenerator,
 } from "./session-manager/types.ts"
 
-export type {SessionManagerOptions}
+export type {SessionManagerOptions, TitleGenerator}
 
 export class SessionManager {
     private readonly sessions = new Map<string, ManagedSession>()
@@ -55,6 +60,7 @@ export class SessionManager {
     private readonly getCatalog: () => Promise<SkillCatalog>
     private readonly lock: SessionLock
     private readonly lockTimeoutMs: number
+    private readonly titleGenerator?: TitleGenerator
     private readonly lifecycleDeps: SessionLifecycleDeps
 
     constructor(
@@ -74,6 +80,7 @@ export class SessionManager {
             throw new RangeError(`Invalid lockTimeoutMs: ${timeoutMs}`)
         }
         this.lockTimeoutMs = timeoutMs
+        this.titleGenerator = options?.titleGenerator
         this.lifecycleDeps = {
             store: this.store,
             life: this.life,
@@ -145,10 +152,14 @@ export class SessionManager {
         return this.listeners.bind(id, listener)
     }
 
-    async submit(request: SubmitRequest): Promise<void> {
-        const {credentials, ...submission} = request
+    async submit(request: SubmitRequest): Promise<SubmitResult> {
+        const {credentials, title, ...submission} = request
         validateSessionId(submission.session)
+        await this.enqueueSubmission(submission, credentials)
+        return this.buildSubmitResult(title, submission.operation, submission.options, credentials)
+    }
 
+    private async enqueueSubmission(submission: Submission, credentials: TurnCredentials): Promise<void> {
         const {session: id, options} = submission
         const deadline = performance.now() + this.lockTimeoutMs
 
@@ -251,6 +262,39 @@ export class SessionManager {
                 await releaseLease()
             }
         }
+    }
+
+    private buildSubmitResult(
+        shouldGenerateTitle: boolean | undefined,
+        operation: UserOperation,
+        options: AgentOptions,
+        credentials: TurnCredentials,
+    ): SubmitResult {
+        if (shouldGenerateTitle !== true) return {}
+        const input = extractTitleInput(operation)
+        if (!input) return {}
+        return {
+            title: this.startTitleGeneration(input, options, credentials),
+        }
+    }
+
+    private startTitleGeneration(
+        input: string,
+        options: AgentOptions,
+        credentials: TurnCredentials,
+    ): Promise<TitleResult> {
+        const generator = this.titleGenerator
+        if (!generator) {
+            return Promise.resolve({error: new Error("未配置标题生成器")})
+        }
+        return Promise.resolve()
+            .then(() => generator(input, options, credentials))
+            .then(
+                result => result,
+                (error): TitleResult => ({
+                    error: error instanceof Error ? error : new Error(String(error ?? "标题生成失败")),
+                }),
+            )
     }
 
     async close(id: string): Promise<void> {
