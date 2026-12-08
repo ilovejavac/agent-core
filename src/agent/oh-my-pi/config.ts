@@ -28,10 +28,12 @@ export function resolveTurnModel(
         throw new Error("自定义网关需要有效的 API Key")
     }
 
-    const candidates = registry.getAll().filter(model =>
-        model.id.toLowerCase() === modelId.toLowerCase()
-        && !model.provider.startsWith(GATEWAY_PROVIDER_PREFIX)
-    )
+    const candidates = registry.getAll().filter(model => {
+        const kind = model.kind ?? "chat"
+        return model.id.toLowerCase() === modelId.toLowerCase()
+            && (kind === "chat" || kind === "tiny")
+            && !model.provider.startsWith(GATEWAY_PROVIDER_PREFIX)
+    })
     const matching = candidates.filter(model => model.api === setting.protocol)
     if (!baseUrl && matching.length === 0) {
         throw new Error(`找不到与 ${setting.protocol}/${modelId} 匹配的模型`)
@@ -47,47 +49,14 @@ export function resolveTurnModel(
     requireEndpoint(registry, model)
 
     if (!baseUrl) {
+        const limits = turnLimits(setting, model)
         model = {
             ...model,
-            contextWindow: narrowerLimit(setting.contextWindow, model.contextWindow),
-            maxTokens: narrowerLimit(setting.maxTokens, model.maxTokens),
+            ...limits,
         }
     }
 
-    return {model: withDeepseekStreamHealing(model), baseUrl, apiKey}
-}
-
-/** Model ids/names the DeepSeek DSML grammar belongs to. */
-const DEEPSEEK_MODEL_NAME = /deepseek|dsml/iu
-
-/**
- * Give DeepSeek-class models the DSML stream healer when they are served
- * through a custom gateway.
- *
- * `openai-responses` only heals leaked tool-call markup when
- * `compat.streamMarkupHealingPattern` says which grammar to expect. Gateway
- * models are registered from the caller's id alone (see {@link registerGateway}),
- * so the compat ended up empty for a gateway-served `deepseek-*` model while the
- * model's identity still said DeepSeek. omp then stripped the leaked envelope
- * instead of healing it, saw a turn with no calls, and nudged the model with a
- * prompt that spells out the envelope — which the model copied, producing more
- * leaked markup on every later turn.
- *
- * Declaring the dialect lets the provider heal a well-formed envelope into a
- * real call before the agent loop ever sees text.
- */
-export function withDeepseekStreamHealing(model: Model): Model {
-    const deepseek = model.identity?.class === "deepseek"
-        || DEEPSEEK_MODEL_NAME.test(model.id)
-        || DEEPSEEK_MODEL_NAME.test(model.name)
-    if (!deepseek) return model
-    // `compat` is a per-api union in which only the OpenAI shapes carry the pattern.
-    const compat = model.compat as unknown as {streamMarkupHealingPattern?: string} | undefined
-    if (compat?.streamMarkupHealingPattern === "dsml") return model
-    return {
-        ...model,
-        compat: {...compat, streamMarkupHealingPattern: "dsml"} as unknown as Model["compat"],
-    }
+    return {model, baseUrl, apiKey}
 }
 
 export async function applyTurnConfig(
@@ -96,7 +65,7 @@ export async function applyTurnConfig(
     const registry = session.modelRegistry
     const keys = registry.authStorage.keys
     const previous = runtimeKeys.get(session)
-    restoreRuntimeKey(registry, previous)
+    await restoreRuntimeKey(registry, previous)
     runtimeKeys.delete(session)
 
     try {
@@ -112,11 +81,15 @@ export async function applyTurnConfig(
         await session.setModelTemporary(model, thinkingLevels[setting.thinkingLevel])
         session.setSteeringMode("all", false)
     } catch (error) {
-        restoreRuntimeKey(registry, runtimeKeys.get(session))
+        await restoreRuntimeKey(registry, runtimeKeys.get(session))
         runtimeKeys.delete(session)
         if (previous) {
-            keys.setRuntime(previous.provider, previous.apiKey)
-            runtimeKeys.set(session, previous)
+            const current = keys.source(previous.provider)?.kind === "runtime"
+                ? await keys.peek(previous.provider) : undefined
+            if (current === undefined || current === previous.previous) {
+                keys.setRuntime(previous.provider, previous.apiKey)
+                runtimeKeys.set(session, previous)
+            }
         }
         throw error
     }
@@ -125,6 +98,20 @@ export async function applyTurnConfig(
 function requireEndpoint(registry: ModelRegistry, model: Model): void {
     if (!model.baseUrl && !registry.getProviderBaseUrl(model.provider)) {
         throw new Error(`${model.provider}/${model.id} 没有默认接口地址，请通过 baseurl 指定端点`)
+    }
+}
+
+/**
+ * Apply a turn's limits without widening the catalog's. Output tokens are
+ * capped by the resulting context window: a few catalog rows advertise a
+ * larger output budget than their input window, which would otherwise produce
+ * a model whose `maxTokens` exceeds `contextWindow`.
+ */
+function turnLimits(setting: TurnConfig, catalog?: Model): {contextWindow: number, maxTokens: number} {
+    const contextWindow = narrowerLimit(setting.contextWindow, catalog?.contextWindow)
+    return {
+        contextWindow,
+        maxTokens: Math.min(narrowerLimit(setting.maxTokens, catalog?.maxTokens), contextWindow),
     }
 }
 
@@ -138,7 +125,7 @@ const gatewayInputCache = new WeakMap<ModelRegistry, Map<string, ("text" | "imag
  * search entry, which has `supportsTools: false`) are never references.
  */
 function gatewayInput(registry: ModelRegistry, modelId: string): ("text" | "image")[] {
-    const family = modelId.split("/").pop()?.trim().toLowerCase().split(/[-.:]/)[0]
+    const family = modelId.split("/").pop()?.trim().toLowerCase().split(/[-._:]/)[0]
     if (!family) return ["text", "image"]
     const perRegistry = gatewayInputCache.get(registry) ?? new Map<string, ("text" | "image")[]>()
     gatewayInputCache.set(registry, perRegistry)
@@ -148,7 +135,8 @@ function gatewayInput(registry: ModelRegistry, modelId: string): ("text" | "imag
     const candidates = registry.getAll().filter(model => {
         const kind = model.kind ?? "chat"
         if (kind !== "chat" && kind !== "tiny") return false
-        if (model.api === "web-search") return false
+        if (model.provider.startsWith(GATEWAY_PROVIDER_PREFIX)) return false
+        if (model.api === "web-search" || /(?:^|-)(?:images?|tts|stt|embeddings?)$/.test(model.api)) return false
         return (
             model.identity?.class === family
             || model.id.toLowerCase().split(/[/._:-]/).includes(family)
@@ -158,7 +146,7 @@ function gatewayInput(registry: ModelRegistry, modelId: string): ("text" | "imag
     // context, then smallest output budget. Its existence is what matters here;
     // the gateway model inherits the multimodal input shape, not its limits.
     const imageBaseline = candidates
-        .filter(model => model.input.includes("image"))
+        .filter(model => model.input?.includes("image"))
         .sort((left, right) =>
             (left.cost?.input ?? 0) - (right.cost?.input ?? 0)
             || (left.contextWindow ?? 0) - (right.contextWindow ?? 0)
@@ -179,7 +167,10 @@ function registerGateway(
     catalog?: Model,
 ): Model {
     const provider = `${GATEWAY_PROVIDER_PREFIX}${setting.protocol}`
-    const input = gatewayInput(registry, modelId)
+    // An exact catalog row is authoritative for modality; family inference is
+    // only a fallback for ids the catalog does not carry (e.g. `group/deepseek`).
+    const input = catalog ? [...catalog.input] : gatewayInput(registry, modelId)
+    const limits = turnLimits(setting, catalog)
     registry.registerProvider(provider, {
         api: setting.protocol,
         baseUrl,
@@ -188,8 +179,8 @@ function registerGateway(
             id: modelId,
             name: catalog?.name ?? modelId,
             input,
-            contextWindow: narrowerLimit(setting.contextWindow, catalog?.contextWindow),
-            maxTokens: narrowerLimit(setting.maxTokens, catalog?.maxTokens),
+            contextWindow: limits.contextWindow,
+            maxTokens: limits.maxTokens,
             // A caller-provided gateway model is selected for tool use; never let
             // id-based catalog inference downgrade it. omp's `auto` tool format
             // falls back to an owned dialect when `supportsTools` is false, which
@@ -205,8 +196,14 @@ function registerGateway(
     return model
 }
 
-function restoreRuntimeKey(registry: ModelRegistry, key?: RuntimeKey): void {
+async function restoreRuntimeKey(registry: ModelRegistry, key?: RuntimeKey): Promise<void> {
     if (!key) return
-    if (key.previous === undefined) registry.authStorage.keys.removeRuntime(key.provider)
-    else registry.authStorage.keys.setRuntime(key.provider, key.previous)
+    const keys = registry.authStorage.keys
+    // A key installed outside this turn (login, CLI, embedding host) must win
+    // over restoring the key this session set earlier. Only undo our own write.
+    const current = keys.source(key.provider)?.kind === "runtime"
+        ? await keys.peek(key.provider) : undefined
+    if (current !== key.apiKey) return
+    if (key.previous === undefined) keys.removeRuntime(key.provider)
+    else keys.setRuntime(key.provider, key.previous)
 }

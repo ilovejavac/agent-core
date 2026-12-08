@@ -5,9 +5,7 @@ import {getLatestCompactionEntry, getOpenAiRemoteCompactionPayload} from "@oh-my
 import type {SessionEntry} from "@oh-my-pi/pi-coding-agent/session/session-entries"
 import type {SessionManager} from "@oh-my-pi/pi-coding-agent/session/session-manager"
 import {AgentSdk, type AgentEvent, type JsonValue, type Outcome} from "../../event.ts"
-import {isDsmlLeakNudge, neutralDsmlNudge} from "./dsml-nudge.ts"
 import {stripInputMarker} from "./input-marker.ts"
-import {repairToolArguments} from "./tool-argument-repair.ts"
 
 type ToolResultEvent = Extract<AgentEvent, {type: "tool.execution.ended"}>
 type ToolReady = Extract<AgentEvent, {type: "tool.call.ready"}>["payload"]
@@ -190,8 +188,8 @@ export function restoreHistory(sessionManager: SessionManager, history: readonly
                 const call = calls.get(messageId)?.get(toolCallId)
                 if (!call) continue
                 const {toolName, args} = call
-                const repairedArgs = repairToolArguments(args) ?? (isObject(args) ? args : {})
-                content.push({type: "toolCall", id: toolCallId, name: toolName, arguments: repairedArgs})
+                content.push({type: "toolCall", id: toolCallId, name: toolName,
+                    arguments: isObject(args) ? args : {}})
                 const result = results.get(toolKey(event, toolCallId))
                 toolResults.push(restoreToolResult(toolCallId, toolName, event.timestamp, result))
             }
@@ -201,9 +199,7 @@ export function restoreHistory(sessionManager: SessionManager, history: readonly
         if (role !== "assistant") {
             sessionManager.appendMessage({
                 role: role === "system" ? "developer" : "user",
-                content: content.filter(part => part.type === "image" || part.type === "text")
-                    .map(part => part.type === "text" && isDsmlLeakNudge(part.text)
-                        ? {...part, text: neutralDsmlNudge()} : part),
+                content: content.filter(part => part.type === "image" || part.type === "text"),
                 timestamp,
             })
             continue

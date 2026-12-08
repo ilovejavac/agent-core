@@ -89,6 +89,52 @@ test("a custom base url over a catalog model stays on the gateway", async () => 
     })
 })
 
+test("a gateway model with an exact catalog row keeps the catalog's modality", async () => {
+    await withSession(async session => {
+        await applyTurnConfig(session, {
+            ...base,
+            protocol: "openai-completions",
+            model: "deepseek-v4-pro",
+            baseurl: "https://gateway.invalid/v1",
+            apiKey: "sk-test",
+        })
+
+        assert.deepEqual(session.model!.input, ["text"])
+    })
+})
+
+test("gateway limits never leave more output tokens than the context window", async () => {
+    await withSession(async session => {
+        await applyTurnConfig(session, {
+            ...base,
+            protocol: "openai-completions",
+            model: "gpt-3.5-turbo-0613",
+            baseurl: "https://gateway.invalid/v1",
+            apiKey: "sk-test",
+        })
+
+        assert.ok(session.model!.contextWindow! < base.contextWindow)
+        assert.ok(session.model!.maxTokens! <= session.model!.contextWindow!)
+    })
+})
+
+test("a non-chat catalog row is never used as a gateway model's capability source", async () => {
+    await withSession(async session => {
+        await applyTurnConfig(session, {
+            ...base,
+            protocol: "openai-completions",
+            model: "deepseek",
+            baseurl: "https://gateway.invalid/v1",
+            apiKey: "sk-test",
+        })
+
+        // `deepseek` only exists as the bundled `web/deepseek` search row, whose
+        // input is text-only. The gateway model must fall back to its family
+        // (DeepSeek chat models, which are multimodal) instead.
+        assert.deepEqual(session.model!.input, ["text", "image"])
+    })
+})
+
 test("a gateway model never loses native tool calling to id-based dialect inference", async () => {
     await withSession(async session => {
         await applyTurnConfig(session, {
@@ -262,6 +308,20 @@ test("an invalid configuration keeps the current model's credential", async () =
     })
 })
 
+test("an invalid configuration does not overwrite a newer external runtime key", async () => {
+    await withSession(async session => {
+        const keys = session.modelRegistry.authStorage.keys
+        await applyTurnConfig(session, {
+            ...base, protocol: "openai-responses", model: "gpt-5", apiKey: "sk-current",
+        })
+        keys.setRuntime("openai", "sk-external")
+        await assert.rejects(applyTurnConfig(session, {
+            ...base, protocol: "azure-openai-responses", model: "gpt-5", apiKey: "sk-invalid",
+        }), /没有默认接口地址/)
+        assert.equal(await keys.get("openai"), "sk-external")
+    })
+})
+
 test("a turn key temporarily overrides an existing runtime key", async () => {
     await withSession(async session => {
         const keys = session.modelRegistry.authStorage.keys
@@ -270,6 +330,21 @@ test("a turn key temporarily overrides an existing runtime key", async () => {
             ...base, protocol: "openai-responses", model: "gpt-5", apiKey: "sk-turn",
         })
         assert.equal(await keys.get("openai"), "sk-turn")
+        await applyTurnConfig(session, {
+            ...base, protocol: "openai-responses", model: "gpt-5", apiKey: "",
+        })
+        assert.equal(await keys.get("openai"), "sk-external")
+    })
+})
+
+test("an external runtime key set between turns is not clobbered", async () => {
+    await withSession(async session => {
+        const keys = session.modelRegistry.authStorage.keys
+        await applyTurnConfig(session, {
+            ...base, protocol: "openai-responses", model: "gpt-5", apiKey: "sk-turn",
+        })
+
+        keys.setRuntime("openai", "sk-external")
         await applyTurnConfig(session, {
             ...base, protocol: "openai-responses", model: "gpt-5", apiKey: "",
         })
