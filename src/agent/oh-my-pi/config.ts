@@ -147,6 +147,13 @@ function registerGateway(
             input: catalog ? [...catalog.input] : ["text"],
             contextWindow: narrowerLimit(setting.contextWindow, catalog?.contextWindow),
             maxTokens: narrowerLimit(setting.maxTokens, catalog?.maxTokens),
+            // A caller-provided gateway model is selected for tool use; never let
+            // id-based catalog inference downgrade it. omp's `auto` tool format
+            // falls back to an owned dialect when `supportsTools` is false, which
+            // withdraws the native tool schema and injects that dialect's raw
+            // tool-call grammar into the system prompt. For an id like
+            // `group/deepseek` that means DSML text instead of function calls.
+            supportsTools: true,
             cost: catalog?.cost ?? {input: 0, output: 0, cacheRead: 0, cacheWrite: 0},
         }],
     })

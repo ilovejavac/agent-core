@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import {createAgentSession} from "@oh-my-pi/pi-coding-agent/sdk"
+import {createAgentSession, resolveDialect} from "@oh-my-pi/pi-coding-agent/sdk"
 import {SessionManager} from "@oh-my-pi/pi-coding-agent/session/session-manager"
 import type {AgentSession} from "@oh-my-pi/pi-coding-agent/session/agent-session"
 import {createAssistantMessageEventStream, type AssistantMessage} from "@oh-my-pi/pi-ai"
@@ -86,6 +86,65 @@ test("a custom base url over a catalog model stays on the gateway", async () => 
 
         assert.match(session.model!.provider, /^agent-gateway-/)
         assert.equal(session.model!.baseUrl, "https://gateway.invalid/v1")
+    })
+})
+
+test("a gateway model never loses native tool calling to id-based dialect inference", async () => {
+    await withSession(async session => {
+        await applyTurnConfig(session, {
+            ...base,
+            protocol: "openai-responses",
+            model: "group/deepseek",
+            baseurl: "https://gateway.invalid/v1",
+            apiKey: "sk-test",
+        })
+
+        // The catalog classifies `group/deepseek` as DeepSeek, whose reference
+        // entry has `supportsTools: false`. Left alone, omp's default `auto`
+        // tool format then selects the DSML owned dialect: native tools are
+        // withdrawn and the model is taught to write tool calls as text.
+        assert.equal(session.model!.identity?.class, "deepseek")
+        assert.equal(session.model!.supportsTools, true)
+        assert.equal(resolveDialect("auto", session.model!), undefined)
+    })
+})
+
+test("a gateway request carries native tools and no in-band DSML prompt", async () => {
+    await withSession(async session => {
+        await applyTurnConfig(session, {
+            ...base,
+            protocol: "openai-responses",
+            model: "group/deepseek",
+            baseurl: "https://gateway.invalid/v1",
+            apiKey: "sk-test",
+        })
+
+        const seen = Promise.withResolvers<{toolNames: string[], prompt: string}>()
+        session.agent.streamFn = (_model, context) => {
+            seen.resolve({
+                toolNames: context.tools?.map(tool => tool.name) ?? [],
+                prompt: JSON.stringify(context.systemPrompt ?? []),
+            })
+            const stream = createAssistantMessageEventStream()
+            const message: AssistantMessage = {
+                role: "assistant", content: [{type: "text", text: "ok"}],
+                api: "openai-responses", provider: "agent-gateway-openai-responses", model: "group/deepseek",
+                usage: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+                    cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0}},
+                stopReason: "stop", timestamp: Temporal.Now.instant().epochMilliseconds,
+            }
+            stream.push({type: "start", partial: message})
+            queueMicrotask(() => {
+                stream.push({type: "done", reason: "stop", message})
+                stream.end()
+            })
+            return stream
+        }
+
+        await session.agent.prompt("hi")
+        const {toolNames, prompt} = await seen.promise
+        assert.ok(toolNames.includes("read"), `expected native tools, got ${toolNames.join(",")}`)
+        assert.equal(prompt.includes("DSML"), false)
     })
 })
 
