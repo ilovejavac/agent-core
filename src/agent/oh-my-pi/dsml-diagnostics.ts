@@ -22,6 +22,8 @@ export interface DsmlLeakRecord {
     readonly stopReason?: string
     readonly tools?: readonly string[]
     readonly blocks: ReadonlyArray<{type: string, text?: string}>
+    /** The turn carried no text and no call at all. */
+    readonly empty?: boolean
 }
 
 /** Append one leak record; never throws, never blocks the turn. */

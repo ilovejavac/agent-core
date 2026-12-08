@@ -51,7 +51,7 @@ const QUOTED = /(```|~~~)[\s\S]*?(?:\1|$)|`[^`\n]*`/gu
 const MAX_CALLS = 32
 
 interface Tag {
-    readonly kind: "invoke" | "parameter" | "structural" | "callBegin" | "separator" | "callEnd"
+    readonly kind: "invoke" | "parameter" | "structural" | "callBegin" | "separator" | "callEnd" | "callCompact"
     readonly closing: boolean
     readonly index: number
     readonly end: number
@@ -73,6 +73,8 @@ function classify(inner: string): Omit<Tag, "index" | "end"> | undefined {
     const stringValue = (STRING_ATTRIBUTE.exec(inner)?.[1] ?? "true") === "true"
     // DeepSeek V3 chat-template tokens: `<｜tool▁call▁begin｜>name<｜tool▁sep｜>{json}<｜tool▁call▁end｜>`
     if (/^(?:dsml\s+)?tool▁call▁begin/u.test(body)) return {kind: "callBegin", closing: false, stringValue}
+    // Compact field spelling: `<｜tool▁call｜>name{"json": "args"}`.
+    if (/^(?:dsml\s+)?tool▁call$/u.test(body)) return {kind: "callCompact", closing: false, stringValue}
     if (/^(?:dsml\s+)?tool▁sep/u.test(body)) return {kind: "separator", closing: false, stringValue}
     if (/^(?:dsml\s+)?tool▁call▁end/u.test(body)) return {kind: "callEnd", closing: true, stringValue}
     if (/^(?:dsml\s+)?invoke\b/u.test(body)) return {kind: "invoke", closing, name, stringValue}
@@ -121,7 +123,9 @@ export function salvageDsmlCalls(text: string, options: SalvageOptions = {}): {c
     const tags = collectTags(text)
     if (tags.length === 0) return undefined
 
-    const allowed = options.tools ? new Set(options.tools) : undefined
+    // An empty list carries no information; treating it as a whitelist would
+    // discard every call and leave the turn blank.
+    const allowed = options.tools && options.tools.length > 0 ? new Set(options.tools) : undefined
     const calls: SalvagedCall[] = []
     const consumed: Array<[number, number]> = []
     let start = -1
@@ -182,6 +186,19 @@ export function salvageDsmlCalls(text: string, options: SalvageOptions = {}): {c
             consumed.push([tag.index, tag.end])
             continue
         }
+        if (tag.kind === "callCompact") {
+            finish(tag.index)
+            const compact = compactCallAt(tag.end)
+            if (compact) {
+                if ((allowed === undefined || allowed.has(compact.name)) && calls.length < MAX_CALLS) {
+                    calls.push({name: compact.name, args: compact.args})
+                }
+                consumed.push([tag.index, compact.end])
+            } else {
+                consumed.push([tag.index, tag.end])
+            }
+            continue
+        }
         if (tag.kind === "structural") {
             finish(tag.index)
             consumed.push([tag.index, tag.end])
@@ -226,6 +243,44 @@ export function salvageDsmlCalls(text: string, options: SalvageOptions = {}): {c
         const lineStart = before.lastIndexOf("\n") + 1
         const candidate = BARE_TOOL_NAME.exec(before.slice(lineStart))?.[1]
         return candidate ? {name: candidate, start: lineStart} : undefined
+    }
+
+    /** `<｜tool▁call｜>name{json}`: name and a brace-delimited argument object. */
+    function compactCallAt(from: number): {name: string, args: Record<string, unknown>, end: number} | undefined {
+        const match = /^\s*([A-Za-z_][\w.-]*)\s*/u.exec(text.slice(from))
+        if (!match?.[1]) return undefined
+        const name = match[1]
+        const after = from + match[0].length
+        const parsed = jsonObjectAt(after)
+        return {name, args: parsed?.value ?? {}, end: parsed?.end ?? after}
+    }
+
+    /** The JSON object starting at/after `from`, with the offset just past it. */
+    function jsonObjectAt(from: number): {value: Record<string, unknown>, end: number} | undefined {
+        const start = text.indexOf("{", from)
+        if (start === -1) return undefined
+        let depth = 0
+        let inString = false
+        let escaped = false
+        for (let index = start; index < text.length; index++) {
+            const char = text[index]!
+            if (inString) {
+                if (escaped) escaped = false
+                else if (char === "\\") escaped = true
+                else if (char === "\"") inString = false
+                continue
+            }
+            if (char === "\"") inString = true
+            else if (char === "{") depth++
+            else if (char === "}") {
+                depth--
+                if (depth === 0) {
+                    const value = jsonObject(text.slice(start, index + 1))
+                    return value ? {value, end: index + 1} : undefined
+                }
+            }
+        }
+        return undefined
     }
 }
 
@@ -297,6 +352,8 @@ interface StreamFnContext {
 
 type SalvageableStreamFn = (model: StreamFnModel, context: StreamFnContext, options: unknown) => SalvageableStream
 
+type MaybeAsync<T> = T | Promise<T>
+
 function speaksDsml(model: StreamFnModel | undefined): boolean {
     return model?.compat?.streamMarkupHealingPattern === "dsml" || model?.identity?.class === "deepseek"
 }
@@ -307,15 +364,20 @@ function speaksDsml(model: StreamFnModel | undefined): boolean {
  * the turn had no tool calls. Non-DeepSeek models are passed through untouched.
  */
 export function installDsmlStreamSalvage(agent: {streamFn: unknown}): () => void {
-    const original = agent.streamFn as (...args: never[]) => SalvageableStream
-    const wrapped = (model: StreamFnModel, context: StreamFnContext, options: unknown): SalvageableStream => {
+    const original = agent.streamFn as (...args: never[]) => MaybeAsync<SalvageableStream>
+    const wrapped = (model: StreamFnModel, context: StreamFnContext, options: unknown): MaybeAsync<SalvageableStream> => {
         const inner = original(model as never, context as never, options as never)
         if (!speaksDsml(model)) return inner
-        const tools = context?.tools?.map(tool => tool.name)
+        // Only a non-empty list is a whitelist. An empty one would silently
+        // discard every recovered call and leave the turn blank.
+        const names = context?.tools
+            ?.map(tool => tool?.name)
+            .filter((name): name is string => typeof name === "string" && name.length > 0)
+        const tools = names && names.length > 0 ? names : undefined
         const out = createAssistantMessageEventStream()
         void (async () => {
             try {
-                for await (const event of inner) {
+                for await (const event of await inner) {
                     if (event.type === "done") {
                         try {
                             recordLeak(event.message, tools)
@@ -342,15 +404,17 @@ export function installDsmlStreamSalvage(agent: {streamFn: unknown}): () => void
 /** Capture the pre-strip text once, so an unmatched shape is diagnosable. */
 function recordLeak(message: AssistantMessage, tools: readonly string[] | undefined): void {
     if (message.content.some(block => block.type === "toolCall")) return
+    const empty = !message.content.some(block => block.type === "text" && block.text.length > 0)
     const blocks = message.content
         .filter(block => block.type === "text" || block.type === "thinking")
         .map(block => ({type: block.type, text: block.type === "text" ? block.text : block.thinking}))
-    if (!blocks.some(block => looksLikeDsmlLeak(block.text))) return
+    if (!empty && !blocks.some(block => looksLikeDsmlLeak(block.text))) return
     recordDsmlLeak({
         model: message.model,
         provider: message.provider,
         stopReason: message.stopReason,
         tools,
         blocks: blocks.map(block => ({type: block.type, text: block.text.slice(0, 20_000)})),
+        empty,
     })
 }

@@ -87,6 +87,36 @@ test("a recovered call must name a tool the request offered", () => {
     assert.deepEqual(args(salvageDsmlCalls(text)?.calls), [["nonexistent", {path: "a.json"}]])
 })
 
+test("an empty tool list is not a whitelist", () => {
+    const text = "<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"read\">\n"
+        + "<｜｜DSML｜｜ parameter name=\"path\" string=\"true\">package.json</｜｜DSML｜｜ parameter>\n"
+        + "</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>"
+    assert.deepEqual(args(salvageDsmlCalls(text, {tools: []})?.calls), [["read", {path: "package.json"}]])
+})
+
+test("salvages the doubled-bar spelling captured from the live gateway", () => {
+    const text = "\n\n<｜｜DSML｜｜ calls>\n"
+        + "<｜｜DSML｜｜ invoke name=\"read\">\n"
+        + "<｜｜DSML｜｜ parameter name=\"path\" string=\"true\">package.json</｜｜DSML｜｜ parameter>\n"
+        + "</｜｜DSML｜｜ invoke>\n"
+        + "<｜｜DSML｜｜ invoke name=\"read\">\n"
+        + "<｜｜DSML｜｜ parameter name=\"path\" string=\"true\">tsconfig.json</｜｜DSML｜｜ parameter>\n"
+        + "</｜｜DSML｜｜ invoke>\n"
+        + "</｜｜DSML｜｜ calls>"
+    assert.deepEqual(args(salvageDsmlCalls(text, {tools: ["read"]})?.calls), [
+        ["read", {path: "package.json"}],
+        ["read", {path: "tsconfig.json"}],
+    ])
+})
+
+test("salvages the compact field spelling captured from the live gateway", () => {
+    for (const tag of ["<｜tool▁call｜>", "<│tool▁call│>"]) {
+        const salvaged = salvageDsmlCalls(`${tag}read{"path":"E:/dev/agent-core/src/buffer.ts:1-50"}`)
+        assert.deepEqual(args(salvaged?.calls), [["read", {path: "E:/dev/agent-core/src/buffer.ts:1-50"}]], tag)
+        assert.equal(salvaged?.text.trim(), "", tag)
+    }
+})
+
 function assistant(content: AssistantMessage["content"]): AssistantMessage {
     return {
         role: "assistant", content, timestamp: 1,
@@ -160,5 +190,25 @@ test("non-DeepSeek models pass through without inspection", async () => {
     await out.result()
     assert.equal(called, 1)
     assert.equal(message.content[0]?.type, "text")
+    cleanup()
+})
+
+test("a stream function that resolves asynchronously still salvages", async () => {
+    const message = assistant([{type: "text", text: "<｜DSML｜invoke name=\"read\">\n"
+        + "<｜DSML｜parameter name=\"path\" string=\"true\">a.json"}])
+    const agent = {
+        streamFn: async (_model: unknown, _context: unknown, _options: unknown) => ({
+            async *[Symbol.asyncIterator]() {
+                yield {type: "done" as const, reason: "stop" as const, message}
+            },
+            async result() {
+                return message
+            },
+        }),
+    }
+    const cleanup = installDsmlStreamSalvage(agent as never)
+    const out = await agent.streamFn({identity: {class: "deepseek"}}, {tools: [{name: "read"}]}, undefined)
+    const settled = await out.result()
+    assert.equal(settled.stopReason, "toolUse")
     cleanup()
 })
