@@ -144,7 +144,12 @@ function registerGateway(
         models: [{
             id: modelId,
             name: catalog?.name ?? modelId,
-            input: catalog ? [...catalog.input] : ["text"],
+            // Gateway models in this app are used for coding with image
+            // attachments; a catalog match may be missing or describe an
+            // unrelated text-only entry. Declare the capability the caller
+            // actually relies on rather than dropping images before they reach
+            // the provider.
+            input: ["text", "image"],
             contextWindow: narrowerLimit(setting.contextWindow, catalog?.contextWindow),
             maxTokens: narrowerLimit(setting.maxTokens, catalog?.maxTokens),
             // A caller-provided gateway model is selected for tool use; never let

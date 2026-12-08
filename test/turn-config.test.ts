@@ -105,6 +105,7 @@ test("a gateway model never loses native tool calling to id-based dialect infere
         // withdrawn and the model is taught to write tool calls as text.
         assert.equal(session.model!.identity?.class, "deepseek")
         assert.equal(session.model!.supportsTools, true)
+        assert.deepEqual([...session.model!.input].sort(), ["image", "text"])
         assert.equal(resolveDialect("auto", session.model!), undefined)
     })
 })
