@@ -89,7 +89,7 @@ test("a custom base url over a catalog model stays on the gateway", async () => 
     })
 })
 
-test("a gateway model with an exact catalog row keeps the catalog's modality", async () => {
+test("a gateway model follows the vendor family instead of a text-only catalog row", async () => {
     await withSession(async session => {
         await applyTurnConfig(session, {
             ...base,
@@ -99,23 +99,9 @@ test("a gateway model with an exact catalog row keeps the catalog's modality", a
             apiKey: "sk-test",
         })
 
-        assert.deepEqual(session.model!.input, ["text"])
-    })
-})
-
-test("a group-prefixed gateway id uses its catalog suffix for modality", async () => {
-    await withSession(async session => {
-        await applyTurnConfig(session, {
-            ...base,
-            protocol: "openai-responses",
-            model: "group/deepseek-v4-pro",
-            baseurl: "https://gateway.invalid/v1",
-            apiKey: "sk-test",
-        })
-
-        // `deepseek-v4-pro` is a text-only catalog row; the `group/` prefix
-        // must not fall through to the family's multimodal baseline.
-        assert.deepEqual(session.model!.input, ["text"])
+        // The catalog's `deepseek-v4-pro` row is text-only, but the gateway may
+        // route to a multimodal DeepSeek variant. Family capability wins.
+        assert.deepEqual(session.model!.input, ["text", "image"])
     })
 })
 

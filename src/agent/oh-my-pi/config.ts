@@ -158,26 +158,6 @@ function gatewayInput(registry: ModelRegistry, modelId: string): ("text" | "imag
     return [...input]
 }
 
-/**
- * Catalog row for a gateway id whose caller-side name carries a routing prefix
- * (`group/deepseek-v4-pro`). omp's own reference resolver strips such prefixes;
- * gateway registration must use the same reference for modality or it will
- * over-grant image support to text-only variants.
- */
-function gatewayReference(registry: ModelRegistry, modelId: string): Model | undefined {
-    const lower = modelId.toLowerCase()
-    const suffix = modelId.split("/").pop()?.trim().toLowerCase()
-    const ids = new Set([lower])
-    if (suffix && suffix !== lower) ids.add(suffix)
-    const candidates = registry.getAll().filter(model => {
-        const kind = model.kind ?? "chat"
-        return ids.has(model.id.toLowerCase())
-            && (kind === "chat" || kind === "tiny")
-            && !model.provider.startsWith(GATEWAY_PROVIDER_PREFIX)
-    })
-    return candidates.length > 0 ? pickCatalogModel(candidates, suffix ?? modelId) : undefined
-}
-
 function registerGateway(
     registry: ModelRegistry,
     setting: TurnConfig,
@@ -187,11 +167,11 @@ function registerGateway(
     catalog?: Model,
 ): Model {
     const provider = `${GATEWAY_PROVIDER_PREFIX}${setting.protocol}`
-    // An exact catalog row is authoritative for modality; a suffix reference
-    // (the part after `group/`) comes next; family inference is the last resort
-    // for ids the catalog does not carry (e.g. `group/deepseek`).
-    const reference = catalog ?? gatewayReference(registry, modelId)
-    const input = reference ? [...reference.input] : gatewayInput(registry, modelId)
+    // A gateway id is a routing alias, not a catalog identity: the endpoint may
+    // serve a newer or multimodal variant than the row with the same id. Keep
+    // the vendor-family shape instead of letting a text-only catalog row
+    // downgrade image support.
+    const input = gatewayInput(registry, modelId)
     const limits = turnLimits(setting, catalog)
     registry.registerProvider(provider, {
         api: setting.protocol,
