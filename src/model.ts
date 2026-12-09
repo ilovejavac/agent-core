@@ -55,6 +55,8 @@ export type TurnProtocol =
     | 'google-generative-ai'
     | 'azure-openai-responses'
 
+export type TurnInputModality = 'text' | 'image'
+
 export type TurnConfig = {
     revision: number
     protocol: TurnProtocol
@@ -63,6 +65,8 @@ export type TurnConfig = {
     contextWindow: number,
     maxTokens: number,
     thinkingLevel: 'none' | 'low' | 'medium' | 'high' | 'xHigh' | 'max' | 'ultra',
+    input?: readonly TurnInputModality[]
+    reasoning?: boolean
 }
 
 export type TurnCredentials = {

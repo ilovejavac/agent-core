@@ -3,6 +3,7 @@ import type {AgentSessionEvent} from "@oh-my-pi/pi-coding-agent/session/agent-se
 import type {SessionEntry} from "@oh-my-pi/pi-coding-agent/session/session-entries"
 import {AgentSdk, type AgentEvent, type AgentEventData, type JsonValue, type MessagePart, type Outcome} from "../../event.ts"
 import {idWorker} from "../../id-worker.ts"
+import {isDsmlLeakNudge, neutralDsmlNudge} from "./dsml-nudge.ts"
 import {extractInputMarker} from "./input-marker.ts"
 
 type Message = Extract<AgentSessionEvent, {type: "message_end"}>["message"]
@@ -62,10 +63,14 @@ function assistantOutcome(message?: AssistantMessage): Outcome {
 }
 
 function messageContent(message: Extract<Message, {role: "user" | "developer" | "assistant"}>): MessagePart[] {
-    if (typeof message.content === "string") return [{partIndex: 0, kind: "text", text: message.content}]
+    const sanitizeText = (text: string): string =>
+        message.role === "developer" && isDsmlLeakNudge(text) ? neutralDsmlNudge() : text
+    if (typeof message.content === "string") {
+        return [{partIndex: 0, kind: "text", text: sanitizeText(message.content)}]
+    }
     return message.content.flatMap((part, partIndex): MessagePart[] => {
         switch (part.type) {
-            case "text": return [{partIndex, kind: "text", text: part.text}]
+            case "text": return [{partIndex, kind: "text", text: sanitizeText(part.text)}]
             case "image": return [{partIndex, kind: "image", data: part.data, mimeType: part.mimeType}]
             case "toolCall": return [{partIndex, kind: "tool_call", toolCallId: part.id}]
             case "thinking":

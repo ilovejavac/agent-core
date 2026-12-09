@@ -8,6 +8,7 @@ import {AbstractAgent, type AgentCore} from "../core.ts"
 import {prepareOhMyPiAttachments} from "./attachment.ts"
 import {attachmentRequest, normalizeAttachmentPrompt} from "./attachment-template.ts"
 import {applyTurnConfig} from "./config.ts"
+import {installDsmlNudgeNeutralizer} from "./dsml-nudge.ts"
 import {toEvents} from "./events.ts"
 import {captureCompaction} from "./history.ts"
 import {associateInput, stripInputMarkersFromContext} from "./input-marker.ts"
@@ -18,6 +19,7 @@ import {createOhMyPiSessionManager} from "./session.ts"
 import {createOhMyPiSettings} from "./settings.ts"
 import {fillSkillPrompt, toOhMyPiSkill} from "./skill.ts"
 import {generateOhMyPiTitle} from "./title.ts"
+import {installToolArgumentRepair} from "./tool-argument-repair.ts"
 
 export {generateOhMyPiTitle}
 
@@ -54,6 +56,8 @@ class OhMyPiAgent extends AbstractAgent {
     private readonly originalTexts = new Map<string, string>()
     private unsubscribeCore?: () => void
     private readonly unsubscribeInputMarkerHook: () => void
+    private readonly unsubscribeDsmlNudgeNeutralizer: () => void
+    private readonly unsubscribeToolArgumentRepair: () => void
 
     private readonly core: AgentSession
     private readonly mcpManager: MCPManager | undefined
@@ -76,6 +80,8 @@ class OhMyPiAgent extends AbstractAgent {
         this.unsubscribeInputMarkerHook = core.agent.addBeforeModelCallHook((_signal, context) => {
             stripInputMarkersFromContext(context)
         })
+        this.unsubscribeDsmlNudgeNeutralizer = installDsmlNudgeNeutralizer(core.agent)
+        this.unsubscribeToolArgumentRepair = installToolArgumentRepair(core.agent)
     }
 
     override async handleInput(input: UserOperation, options: AgentOptions): Promise<void> {
@@ -119,6 +125,8 @@ class OhMyPiAgent extends AbstractAgent {
             this.unsubscribeCore?.()
             this.unsubscribeCore = undefined
             this.unsubscribeInputMarkerHook()
+            this.unsubscribeDsmlNudgeNeutralizer()
+            this.unsubscribeToolArgumentRepair()
             this.originalTexts.clear()
             this.listeners.clear()
             await this.mcpManager?.disconnectAll()

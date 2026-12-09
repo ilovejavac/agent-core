@@ -1,7 +1,10 @@
+import {classifyModel} from "@oh-my-pi/pi-catalog/compat/taxonomy"
 import {resolveModelFromString} from "@oh-my-pi/pi-coding-agent/config/model-resolver";
 import type {Api, Model} from "@oh-my-pi/pi-ai";
 
 export const GATEWAY_PROVIDER_PREFIX = "agent-gateway-"
+
+const NON_CHAT_API_RE = /(?:^|-)(?:images?|tts|stt|embeddings?)$/
 
 const VENDOR_PROVIDERS: Record<string, readonly string[]> = {
     gemini: ["google", "google-vertex"],
@@ -14,6 +17,20 @@ const VENDOR_PROVIDERS: Record<string, readonly string[]> = {
     mimo: ["xiaomi", "xiaomi-token-plan-ams", "xiaomi-token-plan-cn", "xiaomi-token-plan-sgp"],
     meta: ["meta", "muse-code"],
     amazon: ["amazon-bedrock"],
+    baidu: ["qianfan"],
+}
+
+export function isChatCatalogModel(model: Model<Api>): boolean {
+    const kind = model.kind ?? "chat"
+    if (kind !== "chat" && kind !== "tiny") return false
+    if (model.provider.startsWith(GATEWAY_PROVIDER_PREFIX)) return false
+    return model.api !== "web-search" && !NON_CHAT_API_RE.test(model.api)
+}
+
+export function vendorProvidersForModel(modelId: string): readonly string[] | undefined {
+    const vendor = classifyModel("agent-core", modelId, {lenient: true}).class
+    if (!vendor || vendor === "unknown") return undefined
+    return VENDOR_PROVIDERS[vendor] ?? [vendor]
 }
 
 export function pickTurnModel(
