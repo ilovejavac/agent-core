@@ -55,10 +55,11 @@ test("file history appends concurrent events in order and repairs an incomplete 
     const directory = await mkdtemp(join(tmpdir(), "agent-core-history-"))
     t.after(() => rm(directory, {recursive: true, force: true}))
     const store = createHistoryStoreFromPersistence(createFilePersistence(directory))
-    const filename = join(directory, "rollout-session.jsonl")
+    const filename = join(directory, historyStorageKey("session"))
     const events = [1, 2, 3].map(seq => sampleEvent("session", seq))
 
     assert.deepEqual(await store.load_history_from_store("missing"), [])
+    await fsp.mkdir(join(directory, "sessions"), {recursive: true})
     await writeFile(filename, `${JSON.stringify(events[0])}\n{"incomplete":`)
     assert.deepEqual(await store.load_history_from_store("session"), events.slice(0, 1))
 
@@ -70,7 +71,7 @@ test("file history appends concurrent events in order and repairs an incomplete 
 
 test("session storage key encoding is safe, injective, and case-collision-free", () => {
     assert.equal(encodeSessionStorageKey("session"), "session")
-    assert.equal(historyStorageKey("session"), "rollout-session.jsonl")
+    assert.equal(historyStorageKey("session"), "sessions/rollout-session.jsonl")
     assert.equal(pendingStorageKey("session"), "pending/session.jsonl")
 
     const ids = [
@@ -109,6 +110,7 @@ test("long 199- and 200-byte ASCII session IDs write history and pending files w
         const sessionId = "s".repeat(len)
         // Seed an incomplete history tail so appendHistoryFenced exercises temp-file write + rename.
         const histFile = join(dir, historyStorageKey(sessionId))
+        await fsp.mkdir(join(dir, "sessions"), {recursive: true})
         await writeFile(histFile, `${JSON.stringify(sampleEvent(sessionId, 1))}\n{"partial":`)
 
         await store.appendHistoryFenced(sessionId, sampleEvent(sessionId, 2), 1)

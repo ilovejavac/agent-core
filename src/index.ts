@@ -26,6 +26,7 @@ import {
     type SubmissionFailureReason,
 } from "./agent"
 import {loadSkills} from "./agent/skills.ts"
+import {resolveConfigPath} from "./agent/config-path.ts"
 import type {PromptOptions} from "./agent/oh-my-pi/prompt.ts"
 import {SessionManager} from "./session-manager.ts"
 
@@ -149,8 +150,15 @@ class ManagerBuilder {
             history === pending ? history : {history, pending},
         )
         const life = createAgentLifeFromPersistence(this.lifePersistence ?? createMemoryPersistence())
-        const getCatalog = this.skillOptions
-            ? () => loadSkills(this.skillOptions!)
+        const skillOptions = this.skillOptions
+        const agentDir = this.dir
+        const getCatalog = skillOptions
+            ? async (cwd?: string) => loadSkills({
+                skillsPath: skillOptions.skillsPath
+                    ? await resolveConfigPath(skillOptions.skillsPath, {agentDir, cwd})
+                    : skillOptions.skillsPath,
+                allowSkills: skillOptions.allowSkills,
+            })
             : async (): Promise<SkillCatalog> => ({skills: [], warnings: []})
 
         return new SessionManager(
@@ -162,7 +170,7 @@ class ManagerBuilder {
                     store.load_history_from_store(id),
                 ])
                 return CreateOhMyPiAgent(
-                    id, options, skills, credentials, events, this.promptOptions, this.mcpJsonPath,
+                    id, options, skills, credentials, events, this.promptOptions, this.mcpJsonPath, this.dir,
                 )
             },
             getCatalog,

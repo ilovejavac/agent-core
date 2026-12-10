@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import {mkdtemp, rm, writeFile} from "node:fs/promises"
+import {mkdir, mkdtemp, rm, writeFile} from "node:fs/promises"
 import {tmpdir} from "node:os"
 import {join} from "node:path"
 import test from "node:test"
@@ -171,6 +171,7 @@ test("loadHistory works through createManagerBuilder with file persistence and r
         payload: {compactionId: "cmp-1", trigger: "automatic", sdk: AgentSdk.OhMyPi, entries: []},
     }
     const historyFile = join(dir, historyStorageKey(sessionId))
+    await mkdir(join(dir, "sessions"), {recursive: true})
     await writeFile(
         historyFile,
         `${JSON.stringify(keptEvent)}\n${JSON.stringify(hiddenEvent)}\n{"type":"truncated"`,

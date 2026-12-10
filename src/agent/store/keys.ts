@@ -9,7 +9,8 @@ export const nowMs = (): number => typeof Temporal !== "undefined"
 /**
  * Encode an arbitrary session identifier into a collision-free, filesystem-safe
  * single path segment. Lowercase ASCII alphanumerics, `-`, and `_` are preserved
- * verbatim so common IDs like `"session"` stay human-readable (`rollout-session.jsonl`).
+ * verbatim so common IDs like `"session"` stay human-readable
+ * (`sessions/rollout-session.jsonl`).
  */
 export function encodeSessionStorageKey(sessionId: string): string {
     if (sessionId.length === 0) return "%"
@@ -31,13 +32,17 @@ export function encodeSessionStorageKey(sessionId: string): string {
 }
 
 export function historyStorageKey(sessionId: string): string {
-    return `rollout-${encodeSessionStorageKey(sessionId)}.jsonl`
+    return `sessions/rollout-${encodeSessionStorageKey(sessionId)}.jsonl`
 }
 
 export function pendingStorageKey(sessionId: string): string {
     return `pending/${encodeSessionStorageKey(sessionId)}.jsonl`
 }
 
+/**
+ * Logical fence scope shared by a session's history and pending writes.
+ * This is not a storage path; `sessions/` is reserved for persisted files.
+ */
 export function sessionFenceKey(sessionId: string): string {
     return `session/${encodeSessionStorageKey(sessionId)}`
 }

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import {mkdtemp, readFile, rm, writeFile} from "node:fs/promises"
+import {mkdir, mkdtemp, readFile, rm, writeFile} from "node:fs/promises"
 import {join} from "node:path"
 import {tmpdir} from "node:os"
 import test from "node:test"
@@ -34,5 +34,28 @@ test("prompt sources read relative and absolute file paths", async () => {
         assert.equal(await readFile(relativeFile, "utf8"), " relative prompt \n")
     } finally {
         await rm(cwd, {recursive: true, force: true})
+    }
+})
+
+test("prompt relative paths prefer the agent directory and fall back to cwd", async () => {
+    const root = await mkdtemp(join(tmpdir(), "agent-prompt-base-"))
+    const agentDir = join(root, "agent")
+    const cwd = join(root, "cwd")
+    const missingAgentDir = join(root, "missing-agent")
+    await mkdir(agentDir, {recursive: true})
+    await mkdir(cwd, {recursive: true})
+    await writeFile(join(agentDir, "prompt.md"), "agent prompt")
+    await writeFile(join(cwd, "prompt.md"), "cwd prompt")
+    try {
+        assert.deepEqual(
+            await resolvePromptOptions({append: {path: "prompt.md"}}, cwd, agentDir),
+            {replace: undefined, append: "agent prompt"},
+        )
+        assert.deepEqual(
+            await resolvePromptOptions({append: {path: "prompt.md"}}, cwd, missingAgentDir),
+            {replace: undefined, append: "cwd prompt"},
+        )
+    } finally {
+        await rm(root, {recursive: true, force: true})
     }
 })

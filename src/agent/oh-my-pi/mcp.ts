@@ -1,19 +1,23 @@
 import {readFile} from "node:fs/promises"
-import {resolve} from "node:path"
 import type {SourceMeta} from "@oh-my-pi/pi-coding-agent/capability/types"
 import {MCPManager} from "@oh-my-pi/pi-coding-agent/mcp/manager"
 import type {MCPServerConfig} from "@oh-my-pi/pi-coding-agent/mcp/types"
 import type {AgentSession} from "@oh-my-pi/pi-coding-agent/session/agent-session"
+import {resolveConfigPath} from "../config-path.ts"
 
 interface CustomMcpFile {
     mcpServers: Record<string, MCPServerConfig>
 }
 
-export async function applyMcpConfig(session: AgentSession, mcpJsonPath: string): Promise<{mcpManager?: MCPManager}> {
+export async function applyMcpConfig(
+    session: AgentSession,
+    mcpJsonPath: string,
+    agentDir?: string,
+): Promise<{mcpManager?: MCPManager}> {
     if (mcpJsonPath.length === 0) return {}
 
     const cwd = session.sessionManager.getCwd()
-    const absPath = resolve(cwd, mcpJsonPath)
+    const absPath = await resolveConfigPath(mcpJsonPath, {agentDir, cwd})
     const raw = await readFile(absPath, "utf8")
     const parsed = JSON.parse(raw) as CustomMcpFile | null
     const servers = parsed?.mcpServers

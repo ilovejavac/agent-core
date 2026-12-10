@@ -8,7 +8,7 @@ import {
     isManagedSessionStore,
     type HistoryStore,
     type SessionLock,
-} from "./agent/index.ts"
+} from "./agent"
 import {createSkillIndex, skillIndexKey} from "./agent/skills.ts"
 import type {AgentEventDelivery} from "./event.ts"
 import type {
@@ -57,7 +57,7 @@ export class SessionManager {
     private readonly store: HistoryStore
     private readonly life: AgentLife
     private readonly getCoreAgent: CoreAgentFactory
-    private readonly getCatalog: () => Promise<SkillCatalog>
+    private readonly getCatalog: (cwd?: string) => Promise<SkillCatalog>
     private readonly lock: SessionLock
     private readonly lockTimeoutMs: number
     private readonly titleGenerator?: TitleGenerator
@@ -67,7 +67,8 @@ export class SessionManager {
         store: HistoryStore,
         life: AgentLife,
         getCoreAgent: CoreAgentFactory,
-        catalog: Promise<SkillCatalog> | (() => Promise<SkillCatalog>) = Promise.resolve({skills: [], warnings: []}),
+        catalog: Promise<SkillCatalog> | ((cwd?: string) => Promise<SkillCatalog>) =
+            Promise.resolve({skills: [], warnings: []}),
         options?: SessionManagerOptions,
     ) {
         this.store = store
@@ -356,7 +357,7 @@ export class SessionManager {
             listenerFlushes: [],
         }
         const ready = Promise.resolve().then(async () => {
-            const skills = (await this.getCatalog()).skills
+            const skills = (await this.getCatalog(options.cwd)).skills
             const agent = await this.getCoreAgent(id, options, skills, credentials)
             state.agent = agent
             if (state.closing) beginClose(state)

@@ -9,7 +9,7 @@ option java_outer_classname = "PersistenceProto";
 // Durable UTF-8 key-value/append storage service backing @centlu/agent-core's `Persistence` interface.
 //
 // Contract highlights for Kotlin / Go server implementations:
-// 1. Keys are case-sensitive UTF-8 logical identifiers (e.g. "rollout-<id>.jsonl", "pending/<id>.jsonl", "life/active.json").
+// 1. Keys are case-sensitive UTF-8 logical identifiers (e.g. "sessions/rollout-<id>.jsonl", "pending/<id>.jsonl", "life/active.json").
 // 2. Every committed Write and non-empty Append MUST produce a strictly new `version` string (no ABA reuse).
 // 3. Monotonic fencing: for `scope = fence_key ?? key`, let H be the highest accepted `fencing_token` (0 if none).
 //    - If `fencing_token < H`, reject with `StaleFence { current_fencing_token = H }` without mutating data or version.

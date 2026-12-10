@@ -133,7 +133,7 @@ test("submit arriving after empty final recall blocks until disposal, history fl
             if (key.startsWith("pending/") && chunk.includes("after-shutdown")) {
                 timeline.push("submit-2-append")
             }
-            if (key.startsWith("rollout-") && chunk.includes("dispose-event")) {
+            if (key.startsWith("sessions/rollout-") && chunk.includes("dispose-event")) {
                 timeline.push("history-flush-start")
                 historyFlushStarted.resolve()
                 await releaseHistoryFlush.promise

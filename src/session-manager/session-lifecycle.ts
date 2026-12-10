@@ -16,7 +16,7 @@ export type SessionLifecycleDeps = {
     life: AgentLife
     lock: SessionLock
     listeners: ListenerRegistry
-    getCatalog: () => Promise<SkillCatalog>
+    getCatalog: (cwd?: string) => Promise<SkillCatalog>
     getCoreAgent: CoreAgentFactory
     onSessionRemoved: (id: string, state: SessionState) => void
 }
@@ -36,7 +36,7 @@ export async function runSession(
         if (state.closing || !hasMore || state.staleFenced) return
 
         state.stopping = false
-        const skills = (await deps.getCatalog()).skills
+        const skills = (await deps.getCatalog(options.cwd)).skills
         agent = await deps.getCoreAgent(id, options, skills, credentials)
         state.agent = agent
         if (state.closing) beginClose(state)

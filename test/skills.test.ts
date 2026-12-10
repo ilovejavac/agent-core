@@ -98,6 +98,24 @@ test("manager exposes the one global asynchronous catalog without a session", as
     }
 })
 
+test("manager resolves a relative skillsPath against the agent directory", async () => {
+    const root = await createRoot()
+    try {
+        const agentDir = join(root, "agent")
+        await mkdir(agentDir, {recursive: true})
+        const skillPath = await addSkill(agentDir, "skills/review/SKILL.md", "review")
+        const manager = createManagerBuilder(agentDir)
+            .skill({skillsPath: "skills"})
+            .build()
+
+        const skills = await manager.getSkills()
+        assert.deepEqual(skills.map(skill => skill.name), ["review"])
+        assert.equal(skills[0]?.path, skillPath)
+    } finally {
+        await rm(root, {recursive: true, force: true})
+    }
+})
+
 test("manager builder chains persistence, lock, and skill setters with local defaults", async () => {
     const manager = createManagerBuilder()
         .persistence(createMemoryPersistence())

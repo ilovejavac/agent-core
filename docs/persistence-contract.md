@@ -32,17 +32,17 @@ The internal stores map session identifiers to logical keys using `encodeSession
 
 | Purpose | Logical Key Pattern |
 | --- | --- |
-| History stream | `rollout-<encoded-session-id>.jsonl` |
+| History stream | `sessions/rollout-<encoded-session-id>.jsonl` |
 | Pending queue | `pending/<encoded-session-id>.jsonl` |
 | Remote close reply queue | `pending/<encoded-reply-channel>.jsonl` (from `@agent-core/close/<uuid>`) |
 | Active session liveness (`AgentLife`) | `life/active.json` |
 | Session fence scope (`fenceKey`) | `session/<encoded-session-id>` |
 
 Encoding guarantees:
-- Lowercase ASCII `[a-z0-9_-]` are preserved verbatim (for example `"session"` maps to `rollout-session.jsonl` and `pending/session.jsonl`).
+- Lowercase ASCII `[a-z0-9_-]` are preserved verbatim (for example `"session"` maps to `sessions/rollout-session.jsonl` and `pending/session.jsonl`).
 - Uppercase ASCII, `/`, `\`, `.`, `%`, `~`, control characters, and non-ASCII UTF-8 bytes are percent-encoded (`%XX`), preventing path traversal and case-insensitive filesystem collisions (macOS/Windows).
 - Empty IDs encode to `"%"` (distinct from literal `"%"` which encodes to `"%25"`).
-- Encoded keys exceeding 160 characters are truncated to 80 characters plus `~<sha256-hex>`, keeping `rollout-<encoded>.jsonl` and `pending/<encoded>.jsonl` safely within `NAME_MAX` (255 bytes) while remaining collision-free.
+- Encoded keys exceeding 160 characters are truncated to 80 characters plus `~<sha256-hex>`, keeping `sessions/rollout-<encoded>.jsonl` and `pending/<encoded>.jsonl` safely within `NAME_MAX` (255 bytes) while remaining collision-free.
 
 Adapters must treat logical keys as opaque, case-sensitive UTF-8 strings and must reject invalid path traversal keys if mapping to a filesystem.
 
@@ -171,7 +171,7 @@ export interface SessionLockLease {
 - **Persistence**: `createFilePersistence(dir)` uses standard `node:fs/promises` APIs compatible with both Node.js and Bun.
   - `write`: writes to a fixed-length sibling temp file (`.tmp-<pid>-<uuid>` so long keys never hit `ENAMETOOLONG`), `fsync`, atomic `rename`, best-effort directory `fsync`.
   - `append`: stages appends into a fixed-length sibling temp file (copy-on-write via in-memory buffer for small files and `COPYFILE_FICLONE | COPYFILE_EXCL` for large files), calls `fsync`, and atomically `rename`s onto the target; an `fsync` failure never modifies the live file at any size.
-  - Pending files live under `<dir>/pending/<encoded>.jsonl`; history files live under `<dir>/rollout-<encoded>.jsonl`.
+  - Pending files live under `<dir>/pending/<encoded>.jsonl`; history files live under `<dir>/sessions/rollout-<encoded>.jsonl`.
   - `waitAndRead` wakes on committed writes from file persistence adapters in the same process using the same resolved path.
 - **Lock**: `createMemorySessionLock()` provides an in-process FIFO per-session mutex with monotonic tokens, timeout, and abort cleanup.
 - **Restart behavior**: Pending and history files survive process restarts on disk; because the previous process is gone on restart, in-process mutex tokens start cleanly while invalid prior-generation pending records are ignored/removed on the next owner takeover.
