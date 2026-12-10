@@ -26,7 +26,7 @@ The Oh My Pi adapter configures automatic compaction in `src/agent/oh-my-pi/sett
 
 ## Custom MCP Configuration
 
-Set `SubmitRequest.options.mcpJsonPath` to load a JSON file with an `mcpServers` object when the agent session starts. Absolute paths are used directly; relative paths such as `config/mcp.json` are resolved against `SubmitRequest.options.cwd`. If the path is omitted or empty, no MCP config is loaded. Only use a trusted config file: it can start local processes.
+Configure `mcp(...)` once on the manager to load a JSON file with an `mcpServers` object when each agent session starts. Absolute paths are used directly; relative paths such as `config/mcp.json` are resolved against the session `cwd`. If `mcp` is omitted or its path is empty, no MCP config is loaded. Only use a trusted config file: it can start local processes.
 
 `TurnConfig` contains serializable model settings. Pass the API key separately as `SubmitRequest.credentials.apiKey`; `SessionManager` removes credentials before writing the resulting `Submission` to `HistoryStore`.
 
@@ -45,6 +45,7 @@ const manager = createManagerBuilder("/absolute/path/to/data")
         skillsPath: "/absolute/path/to/skills",
         allowSkills: ["review", {"skill-a": "latest"}],
     })
+    .mcp("/absolute/path/to/mcp.json")
     .prompt({
         replace: {path: "prompts/system.md"},
         append: {path: "/etc/agent/extra-prompt.md"},

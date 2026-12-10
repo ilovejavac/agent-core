@@ -27,6 +27,7 @@ export async function CreateOhMyPiAgent(
     id: string, options: AgentOptions, skills: readonly AgentSkill[], credentials: TurnCredentials,
     history: readonly AgentEvent[] = [],
     promptOptions?: PromptOptions,
+    mcpJsonPath = "",
 ): Promise<AgentCore> {
     const resolvedPromptOptions = await resolvePromptOptions(promptOptions, options.cwd)
     const {session} = await createAgentSession({
@@ -42,7 +43,7 @@ export async function CreateOhMyPiAgent(
     })
     try {
         await applyTurnConfig(session, options.setting, credentials)
-        const {mcpManager} = await applyMcpConfig(session, options.mcpJsonPath ?? "")
+        const {mcpManager} = await applyMcpConfig(session, mcpJsonPath)
         return new OhMyPiAgent(id, session, mcpManager, skills, options.cwd)
     } catch (error) {
         await session.dispose().catch(() => undefined)

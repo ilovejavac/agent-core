@@ -1,6 +1,6 @@
 import type {AgentOptions, AgentSkill, TitleResult, TurnCredentials, UserInput, UserOperation} from "../model.ts"
 import type {AgentEvent} from "../event.ts";
-import {createSkillIndex, renderSkillPrompt, skillIndexKey} from "./skills.ts"
+import {renderSkillPrompt} from "./skills.ts"
 
 export type TitleGenerator = (
     input: string,
@@ -10,10 +10,6 @@ export type TitleGenerator = (
 
 export interface AgentCore {
     handleInput(input: UserOperation, options: AgentOptions): Promise<void>
-
-    getSkills(): Promise<readonly AgentSkill[]>
-
-    getSkill(name: string, path: string): Promise<AgentSkill | undefined>
 
     waitForEnd(): Promise<void>
 
@@ -28,7 +24,6 @@ export abstract class AbstractAgent implements AgentCore {
     private heartbeat?: ReturnType<typeof setInterval>
     private reporting?: Promise<void>
     private disposal?: Promise<void>
-    private readonly skillIndex: ReadonlyMap<string, AgentSkill>
 
     protected readonly id: string
     private readonly skills: readonly AgentSkill[]
@@ -36,15 +31,6 @@ export abstract class AbstractAgent implements AgentCore {
     protected constructor(id: string, skills: readonly AgentSkill[] = []) {
         this.id = id
         this.skills = skills
-        this.skillIndex = createSkillIndex(skills)
-    }
-
-    async getSkills(): Promise<readonly AgentSkill[]> {
-        return this.skills
-    }
-
-    async getSkill(name: string, path: string): Promise<AgentSkill | undefined> {
-        return this.skillIndex.get(skillIndexKey(name, path))
     }
 
     async handleInput(input: UserOperation, _options: AgentOptions): Promise<void> {

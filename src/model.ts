@@ -44,7 +44,6 @@ export type UserSettingOverride = {
 
 export type AgentOptions = {
     cwd: string,
-    mcpJsonPath?: string
     setting: TurnConfig
 }
 

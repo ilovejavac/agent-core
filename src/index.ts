@@ -66,6 +66,7 @@ class ManagerBuilder {
     private lockTimeoutMs = DEFAULT_LOCK_TIMEOUT_MS
     private skillOptions?: SkillOptions
     private promptOptions?: PromptOptions
+    private mcpJsonPath?: string
     private readonly dir?: string
 
     constructor(dir?: string) {
@@ -129,6 +130,12 @@ class ManagerBuilder {
         return this
     }
 
+    /** Configure an MCP JSON file loaded for every session created by the manager. */
+    mcp(mcpJsonPath?: string): this {
+        this.mcpJsonPath = mcpJsonPath
+        return this
+    }
+
     build(): SessionManager {
         let history = this.historyPersistence
         let pending = this.pendingPersistence
@@ -154,7 +161,9 @@ class ManagerBuilder {
                     import("./agent/oh-my-pi/index.ts"),
                     store.load_history_from_store(id),
                 ])
-                return CreateOhMyPiAgent(id, options, skills, credentials, events, this.promptOptions)
+                return CreateOhMyPiAgent(
+                    id, options, skills, credentials, events, this.promptOptions, this.mcpJsonPath,
+                )
             },
             getCatalog,
             {

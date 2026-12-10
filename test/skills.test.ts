@@ -103,6 +103,7 @@ test("manager builder chains persistence, lock, and skill setters with local def
         .persistence(createMemoryPersistence())
         .lockTimeout(1_000)
         .skill()
+        .mcp()
         .build()
 
     assert.deepEqual(await manager.getSkills(), [])
