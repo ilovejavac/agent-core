@@ -2,7 +2,11 @@ import type {ImageContent} from "@oh-my-pi/pi-ai"
 import type {MCPManager} from "@oh-my-pi/pi-coding-agent/mcp/manager"
 import type {AgentSession} from "@oh-my-pi/pi-coding-agent/session/agent-session"
 import {USER_INTERRUPT_LABEL} from "@oh-my-pi/pi-coding-agent/session/messages"
-import {AgentRegistry, createAgentSession} from "@oh-my-pi/pi-coding-agent/sdk"
+import {
+    AgentRegistry,
+    createAgentSession,
+    type CreateAgentSessionOptions,
+} from "@oh-my-pi/pi-coding-agent/sdk"
 import type {AgentEvent, AgentOptions, AgentSkill, TurnCredentials, UserInput, UserOperation} from "../../model.ts"
 import {AbstractAgent, type AgentCore} from "../core.ts"
 import {prepareOhMyPiAttachments} from "./attachment.ts"
@@ -31,17 +35,19 @@ export async function CreateOhMyPiAgent(
     agentDir?: string,
 ): Promise<AgentCore> {
     const resolvedPromptOptions = await resolvePromptOptions(promptOptions, options.cwd, agentDir)
-    const {session} = await createAgentSession({
+    const sessionOptions: CreateAgentSessionOptions & {timedPromotion?: boolean} = {
         cwd: options.cwd,
         settings: createOhMyPiSettings(),
         sessionManager: createOhMyPiSessionManager(options.cwd, history),
         agentRegistry: new AgentRegistry(),
         enableMCP: false,
+        timedPromotion: false,
         skills: skills.map(toOhMyPiSkill),
         ...(resolvedPromptOptions ? {
             systemPrompt: (defaultPrompt: string[]) => composeSystemPrompt(defaultPrompt, resolvedPromptOptions),
         } : {}),
-    })
+    }
+    const {session} = await createAgentSession(sessionOptions)
     try {
         await applyTurnConfig(session, options.setting, credentials)
         const {mcpManager} = await applyMcpConfig(session, mcpJsonPath, agentDir)
@@ -165,6 +171,9 @@ class OhMyPiAgent extends AbstractAgent {
     }
 
     private clearPendingContinuations(): void {
+        // Drop results already queued by an earlier backgrounded tool. New
+        // foreground tools must not auto-promote (see timedPromotion below) or
+        // a later completion can enqueue a fresh wake after this cleanup.
         this.core.asyncJobManager?.cancelAll()
         this.core.asyncJobManager?.evictCompletedJobs()
         this.core.yieldQueue.clear()
